@@ -2,8 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { DayState, PreparedByInfo, UnitRowState, WingConfig } from '../types/nightCount';
 import {
   calculateUnitSummarizedRow,
+  getActiveUnitAirmen,
   getEffectiveUnitSummarizedRow,
-  getUnitAirmen,
   getWingPreparedBy,
   hasUnitUpdatedStateForDate,
   loadSavedCustomDisposals,
@@ -45,7 +45,9 @@ interface ConsolidatedWingViewProps {
   isGuestView?: boolean;
 }
 
-const STANDARD_DISPOSAL_ITEMS = DISPOSAL_OPTIONS.filter((o) => o.value !== '-');
+const STANDARD_DISPOSAL_ITEMS = DISPOSAL_OPTIONS.filter(
+  (o) => o.category !== 'none' && o.value !== '-' && o.value !== 'P'
+);
 const FIXED_DISPOSAL_ORDER = ['TDY', 'Leave', 'GD', 'Office Duty'];
 const ALWAYS_VISIBLE_DISPOSALS = new Set(FIXED_DISPOSAL_ORDER);
 
@@ -292,7 +294,7 @@ export const ConsolidatedWingView: React.FC<ConsolidatedWingViewProps> = ({
     setEditingSourceRow(row);
     setEditTotalStr(
       usingNominal
-        ? effectiveSummary.totalStr || getUnitAirmen(dayState, row.sqnUnit).length
+        ? effectiveSummary.totalStr || getActiveUnitAirmen(dayState, row.sqnUnit).length
         : row.totalStr || 0
     );
     setEditCounts(counts);

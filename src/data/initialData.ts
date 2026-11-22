@@ -169,7 +169,7 @@ export const INITIAL_DAY_STATE: DayState = {
 };
 
 export const DISPOSAL_OPTIONS = [
-  { value: '-', label: '-', category: 'none' },
+  { value: 'P', label: 'P', category: 'none' },
   { value: 'TDY', label: 'TDY', category: 'detTdy' },
   { value: 'Leave', label: 'Leave', category: 'leave' },
   { value: 'Course', label: 'Course', category: 'course' },

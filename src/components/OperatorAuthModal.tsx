@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { ShieldCheck, X, AlertCircle } from 'lucide-react';
 import { DayState, OperatorProfile } from '../types/nightCount';
 import { BAF_ALL_RANKS, BAF_FLIGHTS, BAF_TRADES } from '../data/initialData';
-import { findOperatorByBd } from '../utils/storage';
+import { findAirmanByBd, findOperatorByBd } from '../utils/storage';
 
 interface OperatorAuthModalProps {
   isOpen: boolean;
@@ -147,6 +147,14 @@ export const OperatorAuthModal: React.FC<OperatorAuthModalProps> = ({
     }
     if (!cleanFlight) {
       setError('Please select or enter a Flight.');
+      return;
+    }
+
+    const matchedAirman = findAirmanByBd(dayState, cleanBd);
+    if (matchedAirman?.disabled && matchedAirman.role !== 'OWNER') {
+      setError(
+        'This account is temporarily disabled and cannot authorize actions until re-enabled by a higher role.'
+      );
       return;
     }
 

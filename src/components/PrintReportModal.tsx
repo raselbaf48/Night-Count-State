@@ -3,9 +3,9 @@ import { X, Printer, FileText, Image as ImageIcon, Check } from 'lucide-react';
 import { DayState, WingConfig } from '../types/nightCount';
 import {
   categorizeUnitDisposals,
+  getActiveUnitAirmen,
   getEffectiveUnitSummarizedRow,
   getFlyingWingSummary,
-  getUnitAirmen,
   getUnitRemarks,
   getWingPreparedBy,
   sortAirmenBySeniority,
@@ -85,7 +85,9 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
   ];
 
   // --- Mode 2: Unit Nominal Roll Data ---
-  const unitAirmen = isNominalRoll ? sortAirmenBySeniority(getUnitAirmen(dayState, unitName)) : [];
+  const unitAirmen = isNominalRoll
+    ? sortAirmenBySeniority(getActiveUnitAirmen(dayState, unitName))
+    : [];
   const unitDisposalMap = new Map<string, string>();
   if (isNominalRoll) {
     dayState.disposals
@@ -105,7 +107,7 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
     ? summarizedUnit.remarks || getUnitRemarks(dayState, unitName)
     : '';
 
-  const unitStateAirmen = !isFlyingWing ? getUnitAirmen(dayState, unitName) : [];
+  const unitStateAirmen = !isFlyingWing ? getActiveUnitAirmen(dayState, unitName) : [];
   const unitDisposals = !isFlyingWing ? dayState.disposals.filter((d) => d.unit === unitName) : [];
   const { tdyDisposals, dutyDisposals, officeDisposals, separateGroups } =
     categorizeUnitDisposals(unitDisposals, unitStateAirmen);
@@ -510,7 +512,8 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
                         </tr>
                       ) : (
                         unitAirmen.map((airman, idx) => {
-                          const disp = unitDisposalMap.get(airman.id) || airman.currentDuty || '-';
+                          const rawDisp = unitDisposalMap.get(airman.id) || airman.currentDuty || 'P';
+                          const disp = rawDisp === '-' ? 'P' : rawDisp;
                           return (
                             <tr key={airman.id} className="border-b border-slate-800/80 text-slate-100">
                               <td className="py-2 px-3 border-r border-slate-700/80 text-center text-slate-400">
@@ -533,7 +536,7 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
                               </td>
                               <td
                                 className={`py-2 px-3 text-center font-semibold ${
-                                  disp !== '-' ? 'text-amber-300' : 'text-slate-400'
+                                  disp !== 'P' ? 'text-amber-300' : 'text-emerald-300'
                                 }`}
                               >
                                 {disp}

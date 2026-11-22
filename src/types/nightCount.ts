@@ -47,6 +47,10 @@ export interface Airman {
   unit: string; // e.g. "155 UASU BAF"
   role?: UserRole;
   adminPin?: string;
+  disabled?: boolean;
+  disabledAt?: string;
+  disabledBy?: string;
+  disabledByRole?: UserRole | 'GUEST';
   status: 'on_parade' | 'duty' | 'leave' | 'sick' | 'detached' | 'other';
   currentDuty?: string; // e.g. "Office Duty", "CUST_1794394..."
   remarks?: string;
@@ -200,3 +204,11 @@ export interface DayState {
   rosterVersion?: number;
   lastUpdatedAt?: number;
 }
+
+export interface MasterAuthConfig {
+  userId: string;
+  pinSalt: string;
+  pinHash: string;
+  updatedAtIso: string;
+}
+

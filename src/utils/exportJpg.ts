@@ -512,7 +512,8 @@ export async function exportReportToJpg(params: ExportDocxParams): Promise<Expor
       });
     } else {
       unitAirmen.forEach((a, idx) => {
-        const disp = unitDisposalMap.get(a.id) || a.currentDuty || '-';
+        const rawDisp = unitDisposalMap.get(a.id) || a.currentDuty || 'P';
+        const disp = rawDisp === '-' ? 'P' : rawDisp;
         const vals = [
           String(idx + 1),
           a.bdNo || '-',
@@ -525,7 +526,7 @@ export async function exportReportToJpg(params: ExportDocxParams): Promise<Expor
         let rx = marginX;
         vals.forEach((v, cIdx) => {
           drawCellText(ctx, v, rx, curY, nomColWidths[cIdx], nomRowH, {
-            bold: cIdx === 2 || cIdx === 3 || (cIdx === 6 && disp !== '-'),
+            bold: cIdx === 2 || cIdx === 3 || (cIdx === 6 && disp !== 'P'),
             fontSize: 11,
             align: cIdx === 3 ? 'left' : 'center',
           });

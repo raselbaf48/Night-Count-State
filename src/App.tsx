@@ -16,6 +16,7 @@ import { OperatorAuthModal } from './components/OperatorAuthModal';
 import { StateUpdateLogView } from './components/StateUpdateLogView';
 import { LoginPortalView, SignUpPayload } from './components/LoginPortalView';
 import { DatePickerModal } from './components/DatePickerModal';
+import { MasterControlCenterModal } from './components/MasterControlCenterModal';
 import {
   DayState,
   Airman,
@@ -31,6 +32,7 @@ import {
   RolePermissionKey,
   RolePermissionsConfig,
   ThemePreference,
+  MasterAuthConfig,
 } from './types/nightCount';
 import {
   loadDayState,
@@ -40,6 +42,10 @@ import {
   shiftDate,
   syncConsolidated155Row,
   getUnitAirmen,
+  getActiveUnitAirmen,
+  getAirmanEffectiveRole,
+  isLowerRoleRemovingHigherRole,
+  canEnableDisabledAirman,
   setUnitAirmen,
   getUnitRemarks,
   setUnitRemarks,
@@ -53,6 +59,8 @@ import {
   carryForwardPriorUnitRows,
   sortAirmenBySeniority,
   findExistingBdConflict,
+  findOperatorByBd,
+  findRegisteredUnitConflict,
   getAllExistingBdUnitMap,
   loadVerifiedOperator,
   saveVerifiedOperator,
@@ -85,6 +93,13 @@ import {
   syncRosterChangeAcrossStorage,
 } from './utils/storage';
 import {
+  loadMasterAuthConfig,
+  saveMasterAuthConfig,
+  loadMasterSession,
+  saveMasterSession,
+  clearMasterSession,
+} from './utils/masterAuth';
+import {
   auth,
   ensureAnonymousAuth,
   onAuthStateChanged,
@@ -95,12 +110,24 @@ import {
   computeSettingsFingerprint,
   downloadDayFromCloud,
   downloadFromCloudOnEnter,
+  downloadMasterAuthFromCloud,
   uploadDayToCloud,
+  uploadMasterAuthToCloud,
   uploadSettingsToCloud,
   type CloudSettings,
 } from './utils/firebaseSync';
 import { createBlankUnitRow, DISPOSAL_OPTIONS, INITIAL_PREPARED_BY } from './data/initialData';
-import { FileSpreadsheet, Users, History, Megaphone, X, Lock, UserCheck } from 'lucide-react';
+import {
+  FileSpreadsheet,
+  Users,
+  History,
+  Megaphone,
+  X,
+  Lock,
+  UserCheck,
+  Save,
+  AlertTriangle,
+} from 'lucide-react';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 const CLOUD_UPLOAD_DEBOUNCE_MS = 300; // Upload edits almost immediately so reloads never lose changes
@@ -148,6 +175,17 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('theme');
 
+  // Master Control Center state
+  const [masterAuthConfig, setMasterAuthConfig] = useState<MasterAuthConfig | null>(() =>
+    loadMasterAuthConfig()
+  );
+  const [isMasterSession, setIsMasterSession] = useState<boolean>(() => loadMasterSession());
+  const [isMasterControlOpen, setIsMasterControlOpen] = useState(false);
+  const [isMasterUnlocked, setIsMasterUnlocked] = useState(false);
+  const [masterCloudSyncStatus, setMasterCloudSyncStatus] = useState<
+    'idle' | 'synced' | 'local-only'
+  >('idle');
+
   const verifiedOperatorRef = React.useRef<OperatorProfile | null>(verifiedOperator);
   const [isOperatorAuthOpen, setIsOperatorAuthOpen] = useState(false);
   const pendingAuthActionRef = React.useRef<(() => void) | null>(null);
@@ -168,19 +206,35 @@ export default function App() {
 
   const [isQuickEditActive, setIsQuickEditActive] = useState(false);
 
+  // Staged Nominal Roll disposals (must click top Save button to commit; guards page navigation)
+  const dayStateRef = React.useRef<DayState>(dayState);
+  dayStateRef.current = dayState;
+  const [pendingNominalDisposals, setPendingNominalDisposals] = useState<Record<string, string>>(
+    {}
+  );
+  const [unsavedNavPrompt, setUnsavedNavPrompt] = useState<{
+    onProceed: () => void;
+  } | null>(null);
+
   const handleLogout = React.useCallback(() => {
     clearVerifiedOperator();
     clearGuestSession();
+    clearMasterSession();
     verifiedOperatorRef.current = null;
     pendingAuthActionRef.current = null;
     setVerifiedOperator(null);
     setIsGuestSession(false);
+    setIsMasterSession(false);
+    setIsMasterUnlocked(false);
+    setIsMasterControlOpen(false);
     setIsOperatorAuthOpen(false);
     setIsPreparedByOpen(false);
     setIsPrintOpen(false);
     setIsSettingsOpen(false);
     setIsMobileSidebarOpen(false);
     setIsQuickEditActive(false);
+    setPendingNominalDisposals({});
+    setUnsavedNavPrompt(null);
   }, []);
 
   // Cloud sync refs (ensures zero uploads unless data actually changed)
@@ -409,6 +463,14 @@ export default function App() {
         return { ok: false, error: 'USER ID (BD No) must be exactly 6 digits.' };
       }
 
+      const registeredUnitConflict = findRegisteredUnitConflict(dayState, targetUnit);
+      if (registeredUnitConflict) {
+        return {
+          ok: false,
+          error: `${registeredUnitConflict.unit} is already registered. You cannot register an already-registered Office / Sqn.`,
+        };
+      }
+
       const conflict = findExistingBdConflict(dayState, cleanBd);
       if (conflict) {
         return {
@@ -451,12 +513,14 @@ export default function App() {
         existingUnitWing?.units.find((u) => u.toLowerCase() === targetUnit.toLowerCase()) ||
         targetUnit;
 
+      const resolvedFlight = (payload.flight || '').trim() || 'N/A';
+
       const operatorProfile: OperatorProfile = {
         bdNo: cleanBd,
         rank: payload.rank,
         name: cleanName,
         trade: payload.trade,
-        flight: payload.flight,
+        flight: resolvedFlight,
       };
 
       const newAirman: Airman = {
@@ -465,7 +529,7 @@ export default function App() {
         name: cleanName,
         bdNo: cleanBd,
         trade: payload.trade,
-        flight: payload.flight,
+        flight: resolvedFlight,
         unit: canonicalUnit,
         role: 'USER',
         status: 'on_parade',
@@ -531,6 +595,22 @@ export default function App() {
     });
   }, [dateIso, activeTab, unitSubTab]);
 
+  // Always start at the top when switching views/tabs/Nominal Roll so user doesn't have to scroll
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeTab, unitSubTab, wingSubTab]);
+
+  // Warn browser close/refresh if Nominal Roll has unsaved disposal changes
+  useEffect(() => {
+    if (isGuestSession || Object.keys(pendingNominalDisposals).length === 0) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isGuestSession, pendingNominalDisposals]);
+
   // Apply Theme Preference (System / Light / Dark) cleanly on html[data-theme]
   useEffect(() => {
     const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
@@ -589,13 +669,30 @@ export default function App() {
     window.addEventListener('pagehide', handleVisibilityOrHide);
     window.addEventListener('online', handleOnline);
 
-    // Download latest state from Cloud when entering the app
+    // Download latest state & master auth config from Cloud when entering the app
     const bootDateIso = initialPrefs.dateIso;
     let cancelled = false;
     (async () => {
       try {
-        const result = await downloadFromCloudOnEnter(bootDateIso);
+        const [result, cloudMaster] = await Promise.all([
+          downloadFromCloudOnEnter(bootDateIso),
+          downloadMasterAuthFromCloud(),
+        ]);
         if (cancelled) return;
+
+        if (cloudMaster) {
+          const localMaster = loadMasterAuthConfig();
+          if (
+            !localMaster ||
+            (cloudMaster.updatedAtIso || '') >= (localMaster.updatedAtIso || '')
+          ) {
+            const savedMaster = saveMasterAuthConfig(cloudMaster);
+            if (savedMaster) {
+              setMasterAuthConfig(savedMaster);
+            }
+          }
+          setMasterCloudSyncStatus('synced');
+        }
 
         if (result.settings) {
           savePreparedByStorage(result.settings.preparedBy);
@@ -740,12 +837,14 @@ export default function App() {
 
   const switchToDate = (nextDateIso: string) => {
     if (!nextDateIso || nextDateIso === dateIso) return;
-    const nextState = loadDayState(nextDateIso, dayState);
+    const currentDay = dayStateRef.current;
+    const nextState = loadDayState(nextDateIso, currentDay);
     if (!syncedDayHashesRef.current.has(nextDateIso) && !dirtyDaysRef.current.has(nextDateIso)) {
       syncedDayHashesRef.current.set(nextDateIso, computeDayFingerprint(nextState));
     }
     setDateIso(nextDateIso);
     setDayState(nextState);
+    window.scrollTo({ top: 0, behavior: 'auto' });
 
     // Fetch target date from Cloud if not yet downloaded in this session and not locally edited
     if (!fetchedCloudDatesRef.current.has(nextDateIso) && !dirtyDaysRef.current.has(nextDateIso)) {
@@ -874,9 +973,12 @@ export default function App() {
     switchToDate(newDateIso);
   };
 
-  const currentRole: UserRole | 'GUEST' = verifiedOperator
-    ? getUserRoleByBd(dayState, verifiedOperator.bdNo)
-    : 'GUEST';
+  const currentRole: UserRole | 'GUEST' = isMasterSession
+    ? 'OWNER'
+    : verifiedOperator
+      ? getUserRoleByBd(dayState, verifiedOperator.bdNo)
+      : 'GUEST';
+  const actorRole: UserRole | 'GUEST' | 'MASTER' = isMasterSession ? 'MASTER' : currentRole;
   const canView = (key: RolePermissionKey): boolean =>
     hasRolePermission(currentRole, key, rolePermissions);
   const canManage = (key: RolePermissionKey): boolean =>
@@ -1032,107 +1134,229 @@ export default function App() {
     activeTab,
   ]);
 
-  // Update Airman Disposal directly from Nominal Roll dropdown
-  const handleUpdateAirmanDisposal = (airmanId: string, disposalVal: string) => {
+  const getSavedAirmanDisposal = React.useCallback(
+    (state: DayState, unitName: string, airmanId: string): string => {
+      const rec = state.disposals.find(
+        (d) => d.unit === unitName && d.airmanId === airmanId
+      );
+      if (rec) {
+        const val = (rec.detail || rec.displayCategory || '').trim();
+        return !val || val === '-' || val.toUpperCase() === 'P' ? 'P' : val;
+      }
+      const airman = getUnitAirmen(state, unitName).find((a) => a.id === airmanId);
+      const duty = (airman?.currentDuty || '').trim();
+      return !duty || duty === '-' || duty.toUpperCase() === 'P' ? 'P' : duty;
+    },
+    []
+  );
+
+  // Stage a single Airman disposal locally in Nominal Roll (committed only when Save is clicked)
+  const handleStageAirmanDisposal = (airmanId: string, disposalVal: string) => {
     if (
       (!canManage('manageNominalRoll') && !canManage('editUnitDisposals')) ||
       !canEditUnitNominalRoll(activeUnitName)
     ) {
       return;
     }
-    const targetAirman = getUnitAirmen(dayState, activeUnitName).find((a) => a.id === airmanId);
-    const targetLabel = targetAirman
-      ? `${targetAirman.rank} ${targetAirman.name}${targetAirman.bdNo ? ` (BD ${targetAirman.bdNo})` : ''}`
-      : airmanId;
-    const actionDesc =
-      disposalVal === '-'
-        ? `Cleared disposal for ${targetLabel} (On Parade)`
-        : `Updated disposal for ${targetLabel} → ${disposalVal}`;
+    const rawTrimmed = disposalVal.trim();
+    const cleanVal =
+      !rawTrimmed || rawTrimmed === '-' || rawTrimmed.toUpperCase() === 'P' ? 'P' : rawTrimmed;
+    const savedVal = getSavedAirmanDisposal(dayStateRef.current, activeUnitName, airmanId);
 
-    updateAndSaveState(
-      (prev) => {
-        const currentUnitAirmen = getUnitAirmen(prev, activeUnitName);
-        const airman = currentUnitAirmen.find((a) => a.id === airmanId);
-        if (!airman) return prev;
-
-        if (disposalVal === '-') {
-          const updatedDisposals = prev.disposals.filter((d) => d.airmanId !== airmanId);
-          const updatedAirmen = currentUnitAirmen.map((a) =>
-            a.id === airmanId ? { ...a, status: 'on_parade' as const, currentDuty: undefined } : a
-          );
-          return setUnitAirmen({ ...prev, disposals: updatedDisposals }, activeUnitName, updatedAirmen);
-        } else {
-          const dispOpt = DISPOSAL_OPTIONS.find((o) => o.value === disposalVal);
-          const category = dispOpt ? dispOpt.category : 'custom';
-          const isDet = category === 'detTdy';
-
-          const existingIdx = prev.disposals.findIndex((d) => d.airmanId === airmanId);
-          let updatedDisposals: DisposalRecord[];
-
-          const newRecord: DisposalRecord = {
-            id: existingIdx >= 0 ? prev.disposals[existingIdx].id : `disp-${Date.now()}-${airmanId}`,
-            airmanId: airman.id,
-            rank: airman.rank,
-            name: airman.name,
-            unit: activeUnitName,
-            category,
-            displayCategory: disposalVal,
-            detail: disposalVal,
-            date: prev.date,
-            period: isDet ? 'Temporary' : 'Night',
-          };
-
-          if (existingIdx >= 0) {
-            updatedDisposals = [...prev.disposals];
-            updatedDisposals[existingIdx] = newRecord;
-          } else {
-            updatedDisposals = [...prev.disposals, newRecord];
-          }
-
-          const updatedAirmen = currentUnitAirmen.map((a) =>
-            a.id === airmanId
-              ? {
-                  ...a,
-                  status: (isDet ? 'detached' : 'duty') as Airman['status'],
-                  currentDuty: disposalVal,
-                }
-              : a
-          );
-
-          const prevSavedCustom = prev.savedCustomDisposals ?? loadSavedCustomDisposals();
-          const trimmedCustom = disposalVal.trim();
-          const nextSavedCustom =
-            category === 'custom' &&
-            trimmedCustom &&
-            !prevSavedCustom.some((c) => c.toLowerCase() === trimmedCustom.toLowerCase())
-              ? [...prevSavedCustom, trimmedCustom]
-              : prevSavedCustom;
-
-          if (nextSavedCustom !== prevSavedCustom) {
-            saveCustomDisposalsList(nextSavedCustom);
-            markSettingsChangedForCloud(prev.preparedBy, nextSavedCustom);
-          }
-
-          return setUnitAirmen(
-            {
-              ...prev,
-              disposals: updatedDisposals,
-              savedCustomDisposals: nextSavedCustom,
-            },
-            activeUnitName,
-            updatedAirmen
-          );
-        }
-      },
-      {
-        area: 'Nominal Roll',
-        unitName: activeUnitName,
-        action: actionDesc,
-      },
-      {
-        forceNominalUnit: activeUnitName,
+    setPendingNominalDisposals((prev) => {
+      const next = { ...prev };
+      if (cleanVal === savedVal) {
+        delete next[airmanId];
+      } else {
+        next[airmanId] = cleanVal;
       }
+      return next;
+    });
+  };
+
+  // Stage Clear (Reset to P) for all active disposals in Nominal Roll
+  const handleStageClearAllDisposals = (airmanIds: string[]) => {
+    if (
+      (!canManage('manageNominalRoll') && !canManage('editUnitDisposals')) ||
+      !canEditUnitNominalRoll(activeUnitName)
+    ) {
+      return;
+    }
+    const currentDay = dayStateRef.current;
+    setPendingNominalDisposals((prev) => {
+      const next = { ...prev };
+      airmanIds.forEach((id) => {
+        const savedVal = getSavedAirmanDisposal(currentDay, activeUnitName, id);
+        if (savedVal !== 'P') {
+          next[id] = 'P';
+        } else {
+          delete next[id];
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleDiscardPendingDisposals = () => {
+    setPendingNominalDisposals({});
+  };
+
+  // Commit all staged Nominal Roll disposal changes at once
+  const commitPendingNominalDisposals = (onAfterSave?: () => void) => {
+    if (
+      isGuestSession ||
+      (!canManage('manageNominalRoll') && !canManage('editUnitDisposals')) ||
+      !canEditUnitNominalRoll(activeUnitName)
+    ) {
+      return;
+    }
+
+    const entries = Object.entries(pendingNominalDisposals);
+    if (entries.length === 0) {
+      onAfterSave?.();
+      return;
+    }
+
+    const prev = dayStateRef.current;
+    const targetUnit = activeUnitName;
+    const pendingMap = new Map<string, string>(entries);
+    const currentUnitAirmen = getUnitAirmen(prev, targetUnit);
+
+    let updatedDisposals = [...prev.disposals];
+    let nextSavedCustom = prev.savedCustomDisposals ?? loadSavedCustomDisposals();
+    let customListChanged = false;
+    const changeSummaries: string[] = [];
+
+    entries.forEach(([airmanId, nextVal]) => {
+      const airman = currentUnitAirmen.find((a) => a.id === airmanId);
+      if (!airman) return;
+      const label = `${airman.rank} ${airman.name}`;
+      const isPresent = !nextVal || nextVal === '-' || nextVal.toUpperCase() === 'P';
+
+      if (isPresent) {
+        updatedDisposals = updatedDisposals.filter((d) => d.airmanId !== airmanId);
+        changeSummaries.push(`${label} → P`);
+      } else {
+        const dispOpt = DISPOSAL_OPTIONS.find((o) => o.value === nextVal);
+        const category = dispOpt ? dispOpt.category : 'custom';
+        const isDet = category === 'detTdy';
+        const existingIdx = updatedDisposals.findIndex((d) => d.airmanId === airmanId);
+        const newRecord: DisposalRecord = {
+          id:
+            existingIdx >= 0
+              ? updatedDisposals[existingIdx].id
+              : `disp-${Date.now()}-${airmanId}`,
+          airmanId: airman.id,
+          rank: airman.rank,
+          name: airman.name,
+          unit: targetUnit,
+          category,
+          displayCategory: nextVal,
+          detail: nextVal,
+          date: prev.date,
+          period: isDet ? 'Temporary' : 'Night',
+        };
+        if (existingIdx >= 0) {
+          updatedDisposals[existingIdx] = newRecord;
+        } else {
+          updatedDisposals.push(newRecord);
+        }
+
+        const trimmedCustom = nextVal.trim();
+        if (
+          category === 'custom' &&
+          trimmedCustom &&
+          !nextSavedCustom.some((c) => c.toLowerCase() === trimmedCustom.toLowerCase())
+        ) {
+          nextSavedCustom = [...nextSavedCustom, trimmedCustom];
+          customListChanged = true;
+        }
+        changeSummaries.push(`${label} → ${nextVal}`);
+      }
+    });
+
+    const updatedAirmen = currentUnitAirmen.map((a) => {
+      if (!pendingMap.has(a.id)) return a;
+      const nextVal = pendingMap.get(a.id)!;
+      const isPresent = !nextVal || nextVal === '-' || nextVal.toUpperCase() === 'P';
+      if (isPresent) {
+        return { ...a, status: 'on_parade' as const, currentDuty: undefined };
+      }
+      const dispOpt = DISPOSAL_OPTIONS.find((o) => o.value === nextVal);
+      const isDet = dispOpt?.category === 'detTdy';
+      return {
+        ...a,
+        status: (isDet ? 'detached' : 'duty') as Airman['status'],
+        currentDuty: nextVal,
+      };
+    });
+
+    if (customListChanged) {
+      saveCustomDisposalsList(nextSavedCustom);
+      markSettingsChangedForCloud(prev.preparedBy, nextSavedCustom);
+    }
+
+    const withUpdatedUnit = setUnitAirmen(
+      {
+        ...prev,
+        disposals: updatedDisposals,
+        savedCustomDisposals: nextSavedCustom,
+      },
+      targetUnit,
+      updatedAirmen
     );
+
+    const syncedUnits = syncConsolidated155Row(
+      withUpdatedUnit.consolidatedUnits,
+      withUpdatedUnit,
+      targetUnit
+    );
+    let nextLogs = prev.updateLogs ?? [];
+    const operator = verifiedOperatorRef.current;
+    if (operator && changeSummaries.length > 0) {
+      const actionText =
+        changeSummaries.length === 1
+          ? `Updated disposal: ${changeSummaries[0]}`
+          : `Saved ${changeSummaries.length} disposal updates: ${changeSummaries.slice(0, 4).join('; ')}${
+              changeSummaries.length > 4 ? ` (+${changeSummaries.length - 4} more)` : ''
+            }`;
+      const entry = createStateUpdateLog(
+        withUpdatedUnit.date,
+        'Nominal Roll',
+        targetUnit,
+        actionText,
+        operator
+      );
+      nextLogs = [...nextLogs, entry].slice(-500);
+    }
+
+    const fullySynced: DayState = {
+      ...withUpdatedUnit,
+      consolidatedUnits: syncedUnits,
+      updateLogs: nextLogs,
+      lastUpdatedAt: Date.now(),
+    };
+
+    saveDayState(fullySynced);
+    dayStateRef.current = fullySynced;
+    setDayState(fullySynced);
+    const propagatedLaterDays = propagatePriorDayUpdateToLaterDays(fullySynced);
+    propagatedLaterDays.forEach((d) => markDayChangedForCloud(d));
+    markDayChangedForCloud(fullySynced);
+    setPendingNominalDisposals({});
+
+    if (onAfterSave) {
+      onAfterSave();
+    }
+  };
+
+  // Intercept navigation when Nominal Roll has unsaved disposal changes
+  const guardNominalRollNavigation = (action: () => void) => {
+    if (!isGuestSession && Object.keys(pendingNominalDisposals).length > 0) {
+      setUnsavedNavPrompt({ onProceed: action });
+      return;
+    }
+    action();
   };
 
   // Add a custom disposal name persistently
@@ -1477,10 +1701,72 @@ export default function App() {
     );
   };
 
-  // Delete airman from active unit roster
-  const handleDeleteAirman = (airmanId: string) => {
-    if (!canManage('deleteNominalRollAirman') || !canEditUnitNominalRoll(activeUnitName)) return;
+  // Delete or temporarily disable airman from active unit roster based on role hierarchy
+  const handleDeleteAirman = (
+    airmanId: string
+  ): { outcome: 'removed' | 'disabled' | 'blocked'; message: string } => {
+    if (!canManage('deleteNominalRollAirman') || !canEditUnitNominalRoll(activeUnitName)) {
+      return { outcome: 'blocked', message: 'You do not have permission to remove personnel.' };
+    }
     const targetAirman = getUnitAirmen(dayState, activeUnitName).find((a) => a.id === airmanId);
+    if (!targetAirman) {
+      return { outcome: 'blocked', message: 'Personnel record not found.' };
+    }
+
+    setPendingNominalDisposals((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, airmanId)) return prev;
+      const next = { ...prev };
+      delete next[airmanId];
+      return next;
+    });
+
+    const targetRole = getAirmanEffectiveRole(targetAirman);
+    if (isLowerRoleRemovingHigherRole(actorRole, targetAirman)) {
+      const actorLabel = verifiedOperatorRef.current
+        ? `${verifiedOperatorRef.current.rank} ${verifiedOperatorRef.current.name} (BD ${verifiedOperatorRef.current.bdNo})`
+        : currentRole;
+      const disabledAtIso = new Date().toISOString();
+      updateAndSaveState(
+        (prev) => {
+          const updatedList = getUnitAirmen(prev, activeUnitName).map((a) =>
+            a.id === airmanId
+              ? {
+                  ...a,
+                  disabled: true,
+                  disabledAt: disabledAtIso,
+                  disabledBy: actorLabel,
+                  disabledByRole: currentRole,
+                  status: 'on_parade' as const,
+                  currentDuty: undefined,
+                }
+              : a
+          );
+          return setUnitAirmen(
+            { ...prev, disposals: prev.disposals.filter((d) => d.airmanId !== airmanId) },
+            activeUnitName,
+            updatedList
+          );
+        },
+        {
+          area: 'Nominal Roll',
+          unitName: activeUnitName,
+          action: `Temporarily disabled ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'}, ${targetRole}) from Nominal Roll`,
+        },
+        {
+          forceNominalUnit: activeUnitName,
+          syncRoster: true,
+        }
+      );
+      return {
+        outcome: 'disabled',
+        message: `${targetAirman.rank} ${targetAirman.name} (${targetRole}) was temporarily disabled instead of permanently removed because your role is ${currentRole}. A higher role or Master Controller can re-enable them.`,
+      };
+    }
+
+    if (targetAirman.bdNo) {
+      handleRemoveRecentUserId(targetAirman.bdNo);
+    }
+
     updateAndSaveState(
       (prev) => {
         const updatedList = getUnitAirmen(prev, activeUnitName).filter((a) => a.id !== airmanId);
@@ -1493,9 +1779,7 @@ export default function App() {
       {
         area: 'Nominal Roll',
         unitName: activeUnitName,
-        action: targetAirman
-          ? `Removed airman ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'})`
-          : 'Removed airman from Nominal Roll',
+        action: `Removed airman ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'}) from Nominal Roll & User Management`,
       },
       {
         forceNominalUnit: activeUnitName,
@@ -1503,6 +1787,10 @@ export default function App() {
         deletedAirman: { id: airmanId, bdNo: targetAirman?.bdNo },
       }
     );
+    return {
+      outcome: 'removed',
+      message: `Removed ${targetAirman.rank} ${targetAirman.name} from Nominal Roll & User Management.`,
+    };
   };
 
   // Full airman update (from clicking row in Nominal Roll)
@@ -1525,7 +1813,7 @@ export default function App() {
 
         let updatedDisposals = prev.disposals.filter((d) => d.airmanId !== updatedAirman.id);
 
-        if (disposalVal && disposalVal !== '-') {
+        if (disposalVal && disposalVal !== '-' && disposalVal !== 'P') {
           const dispOpt = DISPOSAL_OPTIONS.find((o) => o.value === disposalVal);
           const category = dispOpt ? dispOpt.category : 'custom';
           const isDet = category === 'detTdy';
@@ -1550,7 +1838,9 @@ export default function App() {
       {
         area: 'Nominal Roll',
         unitName: targetUnit,
-        action: `Updated ${updatedAirman.rank} ${updatedAirman.name} (BD ${updatedAirman.bdNo || '-'}) → ${disposalVal && disposalVal !== '-' ? disposalVal : 'On Parade'}`,
+        action: `Updated ${updatedAirman.rank} ${updatedAirman.name} (BD ${updatedAirman.bdNo || '-'}) → ${
+          disposalVal && disposalVal !== '-' && disposalVal !== 'P' ? disposalVal : 'P (On Parade)'
+        }`,
       },
       {
         forceNominalUnit: targetUnit,
@@ -1781,9 +2071,72 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleDeleteAirmanByUnit = (unitName: string, airmanId: string) => {
-    if (!canManage('manageUsers') || !canEditUnitNominalRoll(unitName)) return;
+  const handleDeleteAirmanByUnit = (
+    unitName: string,
+    airmanId: string
+  ): { outcome: 'removed' | 'disabled' | 'blocked'; message: string } => {
+    if (!isMasterSession && (!canManage('manageUsers') || !canEditUnitNominalRoll(unitName))) {
+      return { outcome: 'blocked', message: 'You do not have permission to remove this user.' };
+    }
     const targetAirman = getUnitAirmen(dayState, unitName).find((a) => a.id === airmanId);
+    if (!targetAirman) {
+      return { outcome: 'blocked', message: 'User record not found.' };
+    }
+
+    setPendingNominalDisposals((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, airmanId)) return prev;
+      const next = { ...prev };
+      delete next[airmanId];
+      return next;
+    });
+
+    const targetRole = getAirmanEffectiveRole(targetAirman);
+    if (isLowerRoleRemovingHigherRole(actorRole, targetAirman)) {
+      const actorLabel = verifiedOperatorRef.current
+        ? `${verifiedOperatorRef.current.rank} ${verifiedOperatorRef.current.name} (BD ${verifiedOperatorRef.current.bdNo})`
+        : currentRole;
+      const disabledAtIso = new Date().toISOString();
+      updateAndSaveState(
+        (prev) => {
+          const updatedList = getUnitAirmen(prev, unitName).map((a) =>
+            a.id === airmanId
+              ? {
+                  ...a,
+                  disabled: true,
+                  disabledAt: disabledAtIso,
+                  disabledBy: actorLabel,
+                  disabledByRole: currentRole,
+                  status: 'on_parade' as const,
+                  currentDuty: undefined,
+                }
+              : a
+          );
+          return setUnitAirmen(
+            { ...prev, disposals: prev.disposals.filter((d) => d.airmanId !== airmanId) },
+            unitName,
+            updatedList
+          );
+        },
+        {
+          area: 'Nominal Roll',
+          unitName,
+          action: `Temporarily disabled ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'}, ${targetRole})`,
+        },
+        {
+          forceNominalUnit: unitName,
+          syncRoster: true,
+        }
+      );
+      return {
+        outcome: 'disabled',
+        message: `${targetAirman.rank} ${targetAirman.name} (${targetRole}) was temporarily disabled instead of permanently removed because your role is ${currentRole}. A higher role or Master Controller can re-enable them.`,
+      };
+    }
+
+    if (targetAirman.bdNo) {
+      handleRemoveRecentUserId(targetAirman.bdNo);
+    }
+
     updateAndSaveState(
       (prev) => {
         const updatedList = getUnitAirmen(prev, unitName).filter((a) => a.id !== airmanId);
@@ -1796,15 +2149,73 @@ export default function App() {
       {
         area: 'Nominal Roll',
         unitName,
-        action: targetAirman
-          ? `Removed airman ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'})`
-          : 'Removed airman from Nominal Roll',
+        action: `Removed airman ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'}) from Nominal Roll & User Management`,
       },
       {
+        forceNominalUnit: unitName,
         syncRoster: true,
         deletedAirman: { id: airmanId, bdNo: targetAirman?.bdNo },
       }
     );
+    return {
+      outcome: 'removed',
+      message: `Removed ${targetAirman.rank} ${targetAirman.name} from ${unitName} Nominal Roll & User Management.`,
+    };
+  };
+
+  const handleEnableAirman = (
+    unitName: string,
+    airmanId: string
+  ): { ok: boolean; message: string } => {
+    const targetAirman = getUnitAirmen(dayState, unitName).find((a) => a.id === airmanId);
+    if (!targetAirman) {
+      return { ok: false, message: 'Personnel record not found.' };
+    }
+    const hasUnitEditPerm =
+      isMasterSession ||
+      canManage('manageUsers') ||
+      ((canManage('deleteNominalRollAirman') || canManage('manageNominalRoll')) &&
+        canEditUnitNominalRoll(unitName));
+    if (!hasUnitEditPerm || !canEnableDisabledAirman(actorRole, targetAirman)) {
+      return {
+        ok: false,
+        message: `Only an equal/higher role (${getAirmanEffectiveRole(targetAirman)}+) or Master Controller can re-enable this account.`,
+      };
+    }
+
+    updateAndSaveState(
+      (prev) => {
+        const updatedList = getUnitAirmen(prev, unitName).map((a) => {
+          if (a.id !== airmanId) return a;
+          const {
+            disabled: _d,
+            disabledAt: _da,
+            disabledBy: _db,
+            disabledByRole: _dbr,
+            ...rest
+          } = a;
+          return {
+            ...rest,
+            status: 'on_parade' as const,
+            currentDuty: undefined,
+          };
+        });
+        return setUnitAirmen(prev, unitName, updatedList);
+      },
+      {
+        area: 'Nominal Roll',
+        unitName,
+        action: `Re-enabled ${targetAirman.rank} ${targetAirman.name} (BD ${targetAirman.bdNo || '-'}) in ${unitName} Nominal Roll & User Management`,
+      },
+      {
+        forceNominalUnit: unitName,
+        syncRoster: true,
+      }
+    );
+    return {
+      ok: true,
+      message: `Re-enabled ${targetAirman.rank} ${targetAirman.name} in ${unitName} Nominal Roll & User Management.`,
+    };
   };
 
   const handleAddAirmanFromSettings = (newAirmanData: Omit<Airman, 'id'>) => {
@@ -2035,7 +2446,156 @@ export default function App() {
     void flushCloudUploads();
   };
 
-  const activeUnitAirmenCount = getUnitAirmen(viewDayState, activeUnitName).length;
+  const handleSaveMasterAuth = React.useCallback(
+    async (config: MasterAuthConfig) => {
+      const saved = saveMasterAuthConfig(config) || config;
+      setMasterAuthConfig(saved);
+      const syncRes = await uploadMasterAuthToCloud(saved);
+      setMasterCloudSyncStatus(syncRes.synced ? 'synced' : 'local-only');
+      return syncRes;
+    },
+    []
+  );
+
+  const refreshMasterAuthFromCloud = React.useCallback(async (): Promise<MasterAuthConfig | null> => {
+    const cloudMaster = await downloadMasterAuthFromCloud();
+    if (cloudMaster) {
+      const localMaster = loadMasterAuthConfig();
+      if (
+        !localMaster ||
+        (cloudMaster.updatedAtIso || '') >= (localMaster.updatedAtIso || '')
+      ) {
+        const savedMaster = saveMasterAuthConfig(cloudMaster);
+        if (savedMaster) {
+          setMasterAuthConfig(savedMaster);
+          setMasterCloudSyncStatus('synced');
+          return savedMaster;
+        }
+      }
+      setMasterCloudSyncStatus('synced');
+      return localMaster || cloudMaster;
+    }
+    return loadMasterAuthConfig();
+  }, []);
+
+  const handleActivateMasterAccess = React.useCallback(
+    (masterUserId: string) => {
+      const cleanId = masterUserId.trim() || 'MASTER';
+      const matchedOp = findOperatorByBd(dayState, cleanId);
+      const masterProfile: OperatorProfile = matchedOp || {
+        bdNo: cleanId,
+        rank: 'MASTER',
+        name: 'Master Controller',
+        trade: 'Command',
+        flight: 'HQ',
+      };
+      saveMasterSession(true);
+      clearGuestSession();
+      saveVerifiedOperator(masterProfile);
+      setIsGuestSession(false);
+      setIsMasterSession(true);
+      verifiedOperatorRef.current = masterProfile;
+      setVerifiedOperator(masterProfile);
+      setIsOperatorAuthOpen(false);
+      setIsQuickEditActive(false);
+
+      const nextHistory = recordLoginHistoryEntry(masterProfile, 'Portal');
+      setLoginHistory(nextHistory);
+      markSettingsChangedForCloud(
+        dayState.preparedBy,
+        dayState.savedCustomDisposals ?? loadSavedCustomDisposals(),
+        { loginHistory: nextHistory }
+      );
+      void flushCloudUploads();
+    },
+    [dayState, flushCloudUploads, markSettingsChangedForCloud]
+  );
+
+  const handleDeactivateMasterAccess = React.useCallback(() => {
+    clearMasterSession();
+    setIsMasterSession(false);
+    if (verifiedOperatorRef.current?.rank === 'MASTER') {
+      clearVerifiedOperator();
+      verifiedOperatorRef.current = null;
+      setVerifiedOperator(null);
+      setIsMasterControlOpen(false);
+      setIsMasterUnlocked(false);
+      setIsSettingsOpen(false);
+    }
+  }, []);
+
+  const handleImpersonateUser = React.useCallback(
+    (airman: Airman) => {
+      const bd = (airman.bdNo || '').trim();
+      if (!/^\d{6}$/.test(bd)) return;
+      clearMasterSession();
+      setIsMasterSession(false);
+      const profile: OperatorProfile = {
+        bdNo: bd,
+        rank: airman.rank,
+        name: airman.name,
+        trade: airman.trade || '',
+        flight: airman.flight || '',
+      };
+      clearGuestSession();
+      saveVerifiedOperator(profile);
+      setIsGuestSession(false);
+      verifiedOperatorRef.current = profile;
+      setVerifiedOperator(profile);
+      setIsMasterUnlocked(false);
+      if (airman.unit) {
+        handleTabChange(airman.unit);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [wings]
+  );
+
+  const handleBackupRestored = React.useCallback(() => {
+    const restoredWings = loadWingsConfig();
+    setWings(restoredWings);
+    setRolePermissions(loadRolePermissions());
+    setAppNotice(loadAppNotice());
+    setDayState(loadDayState(dateIso));
+  }, [dateIso]);
+
+  const masterControlCenterModal = (
+    <MasterControlCenterModal
+      isOpen={isMasterControlOpen}
+      isUnlocked={isMasterUnlocked}
+      isMasterSession={isMasterSession}
+      masterAuthConfig={masterAuthConfig}
+      masterCloudSyncStatus={masterCloudSyncStatus}
+      onUnlockChange={setIsMasterUnlocked}
+      onClose={() => setIsMasterControlOpen(false)}
+      onSaveMasterAuth={handleSaveMasterAuth}
+      onActivateMasterAccess={handleActivateMasterAccess}
+      onDeactivateMasterAccess={handleDeactivateMasterAccess}
+      onImpersonateUser={handleImpersonateUser}
+      dayState={dayState}
+      wings={wings}
+      operator={verifiedOperator}
+      operatorRole={currentRole}
+      rolePermissions={rolePermissions}
+      onSaveRolePermissions={handleSaveRolePermissions}
+      onUpdateUserProfile={handleUpdateUserProfile}
+      onEnableAirman={handleEnableAirman}
+      onDeleteAirman={handleDeleteAirmanByUnit}
+      onOpenSettingsTab={(tab) => guardNominalRollNavigation(() => openSettingsModal(tab))}
+      onNavigateTarget={(target, wingId) =>
+        guardNominalRollNavigation(() => handleTabChange(target, wingId))
+      }
+      onSyncNowToCloud={handleSyncNowToCloud}
+      onPullLatestFromCloud={handlePullLatestFromCloud}
+      onBackupRestored={handleBackupRestored}
+      appNotice={appNotice}
+      onSaveAppNotice={handleSaveAppNotice}
+      loginHistory={loginHistory}
+      onClearLoginHistory={handleClearLoginHistory}
+    />
+  );
+
+  const activeUnitAirmenCount = getActiveUnitAirmen(viewDayState, activeUnitName).length;
   const visibleDayLogs =
     isRestrictedUser && userCanonicalUnit
       ? (viewDayState.updateLogs || []).filter(
@@ -2061,11 +2621,16 @@ export default function App() {
           dayState={dayState}
           wings={wings}
           recentUserIds={recentUserIds}
+          masterAuthConfig={masterAuthConfig}
           onRemoveRecentUserId={handleRemoveRecentUserId}
           onLogin={handleOperatorVerified}
           onSignUp={handleSignUpFromPortal}
           onGuestLogin={handleGuestLogin}
+          onOpenMasterControlCenter={() => setIsMasterControlOpen(true)}
+          onMasterLogin={handleActivateMasterAccess}
+          onRefreshMasterAuth={refreshMasterAuthFromCloud}
         />
+        {masterControlCenterModal}
         <OfflineIndicator />
       </>
     );
@@ -2099,6 +2664,7 @@ export default function App() {
           dayState={viewDayState}
           operator={verifiedOperator}
           operatorRole={currentRole}
+          isMasterSession={isMasterSession}
           brandTitle={
             isRestrictedUser && userCanonicalUnit
               ? userCanonicalUnit
@@ -2117,14 +2683,19 @@ export default function App() {
           showSquadrons={canView('menuSquadrons')}
           onToggleCollapse={() => setIsSidebarCollapsed((p) => !p)}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
-          onSelectWing={(wing) => {
-            setActiveWingId(wing.id);
-            setActiveTab(wing.name);
-            setWingSubTab('consolidated');
-          }}
-          onSelectUnit={(unitName, wingId) => handleTabChange(unitName, wingId)}
-          onOpenSettings={() => openSettingsModal('theme')}
-          onLogout={handleLogout}
+          onSelectWing={(wing) =>
+            guardNominalRollNavigation(() => {
+              setActiveWingId(wing.id);
+              setActiveTab(wing.name);
+              setWingSubTab('consolidated');
+            })
+          }
+          onSelectUnit={(unitName, wingId) =>
+            guardNominalRollNavigation(() => handleTabChange(unitName, wingId))
+          }
+          onOpenSettings={() => guardNominalRollNavigation(() => openSettingsModal('theme'))}
+          onOpenMasterControlCenter={() => setIsMasterControlOpen(true)}
+          onLogout={() => guardNominalRollNavigation(handleLogout)}
         />
       )}
 
@@ -2141,10 +2712,12 @@ export default function App() {
           <ControlsBar
             dateIso={dateIso}
             formattedDate={dayState.formattedDisplayDate}
-            onPrevDate={handlePrevDate}
-            onNextDate={handleNextDate}
-            onOpenCalendar={() => setIsCalendarOpen(true)}
-            onOpenPrint={() => canView('exportPrintReport') && setIsPrintOpen(true)}
+            onPrevDate={() => guardNominalRollNavigation(handlePrevDate)}
+            onNextDate={() => guardNominalRollNavigation(handleNextDate)}
+            onOpenCalendar={() => guardNominalRollNavigation(() => setIsCalendarOpen(true))}
+            onOpenPrint={() =>
+              guardNominalRollNavigation(() => canView('exportPrintReport') && setIsPrintOpen(true))
+            }
             activeTab={activeTab}
             isWingView={isWingView}
             wingSubTab={wingSubTab}
@@ -2152,9 +2725,9 @@ export default function App() {
             operator={verifiedOperator}
             canExportPrint={canView('exportPrintReport')}
             canOpenCloudSync={canView('accessSettings') && canView('manageCloudAndNotice')}
-            onLogout={handleLogout}
+            onLogout={() => guardNominalRollNavigation(handleLogout)}
             onOpenMobileMenu={() => setIsMobileSidebarOpen(true)}
-            onOpenCloudSync={() => openSettingsModal('sync')}
+            onOpenCloudSync={() => guardNominalRollNavigation(() => openSettingsModal('sync'))}
           />
         )}
 
@@ -2326,7 +2899,7 @@ export default function App() {
                   {canView('viewUnitDetails') && (
                     <button
                       type="button"
-                      onClick={() => setUnitSubTab('state')}
+                      onClick={() => guardNominalRollNavigation(() => setUnitSubTab('state'))}
                       className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-all duration-300 ease-out cursor-pointer active:scale-95 ${
                         unitSubTab === 'state'
                           ? 'subtab-box-btn-active bg-gradient-to-r from-[#00d45e] via-[#00b853] to-[#059669] border-emerald-400/80 text-slate-950 shadow-md shadow-emerald-950/50 scale-[1.02]'
@@ -2340,7 +2913,10 @@ export default function App() {
                   {canView('manageNominalRoll') && (
                     <button
                       type="button"
-                      onClick={() => setUnitSubTab('nominalRoll')}
+                      onClick={() => {
+                        setUnitSubTab('nominalRoll');
+                        window.scrollTo({ top: 0, behavior: 'auto' });
+                      }}
                       className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-all duration-300 ease-out cursor-pointer active:scale-95 ${
                         unitSubTab === 'nominalRoll'
                           ? 'subtab-box-btn-active bg-gradient-to-r from-[#00d45e] via-[#00b853] to-[#059669] border-emerald-400/80 text-slate-950 shadow-md shadow-emerald-950/50 scale-[1.02]'
@@ -2363,7 +2939,7 @@ export default function App() {
                   {canView('viewUnitUpdateLog') && (
                     <button
                       type="button"
-                      onClick={() => setUnitSubTab('log')}
+                      onClick={() => guardNominalRollNavigation(() => setUnitSubTab('log'))}
                       className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-all duration-300 ease-out cursor-pointer active:scale-95 ${
                         unitSubTab === 'log'
                           ? 'subtab-box-btn-active bg-gradient-to-r from-[#00d45e] via-[#00b853] to-[#059669] border-emerald-400/80 text-slate-950 shadow-md shadow-emerald-950/50 scale-[1.02]'
@@ -2418,13 +2994,19 @@ export default function App() {
                     <NominalRollView
                       unitName={activeUnitName}
                       dayState={viewDayState}
-                      onUpdateAirmanDisposal={handleUpdateAirmanDisposal}
+                      pendingDisposals={pendingNominalDisposals}
+                      onStageAirmanDisposal={handleStageAirmanDisposal}
+                      onStageClearAllDisposals={handleStageClearAllDisposals}
+                      onSavePendingDisposals={() => commitPendingNominalDisposals()}
+                      onDiscardPendingDisposals={handleDiscardPendingDisposals}
                       onUpdateAirmanFull={handleUpdateAirmanFull}
                       onAddAirman={handleAddAirmanToRoster}
                       onAddAirmenBulk={handleAddAirmenBulk}
                       onDeleteAirman={handleDeleteAirman}
+                      onEnableAirman={handleEnableAirman}
                       onDeleteCustomDisposal={handleDeleteCustomDisposal}
                       onRequireAuth={requireOperatorAuth}
+                      operatorRole={actorRole}
                       canEditDisposals={canManage('editUnitDisposals') && isOwnOfficeUnit}
                       canManageNominalRoll={canManage('manageNominalRoll') && isOwnOfficeUnit}
                       canDeleteAirman={canManage('deleteNominalRollAirman') && isOwnOfficeUnit}
@@ -2538,6 +3120,8 @@ export default function App() {
         }}
         onAddAirmanFromSettings={handleAddAirmanFromSettings}
         onDeleteAirmanFromSettings={handleDeleteAirmanByUnit}
+        onEnableAirmanFromSettings={handleEnableAirman}
+        isMasterSession={isMasterSession}
         onUpdateUserProfile={handleUpdateUserProfile}
       />
 
@@ -2569,6 +3153,81 @@ export default function App() {
         unitSubTab={unitSubTab === 'nominalRoll' ? 'nominalRoll' : 'state'}
         canDownloadExports={canManageRolePermission(currentRole, 'exportPrintReport', rolePermissions)}
       />
+
+      {/* Master Control Center Modal */}
+      {masterControlCenterModal}
+
+      {/* Unsaved Nominal Roll Disposal Changes Popup */}
+      {unsavedNavPrompt && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-backdrop-fade">
+          <div className="bg-[#0d1728] border border-amber-500/45 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden text-slate-200 animate-modal-pop">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-[#0e192d]">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Unsaved Disposal Changes</h3>
+                  <p className="text-[11px] text-slate-400">{activeUnitName}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnsavedNavPrompt(null)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Stay on Nominal Roll"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-300 leading-relaxed">
+                You have{' '}
+                <span className="font-bold text-emerald-400">
+                  {Object.keys(pendingNominalDisposals).length} unsaved disposal update(s)
+                </span>{' '}
+                in Nominal Roll. Save before leaving this page so Night Count State and Consolidated
+                State update together.
+              </p>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setUnsavedNavPrompt(null)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold transition-colors cursor-pointer"
+                >
+                  Stay
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const proceed = unsavedNavPrompt.onProceed;
+                    setUnsavedNavPrompt(null);
+                    handleDiscardPendingDisposals();
+                    proceed();
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/40 text-rose-300 font-bold transition-colors cursor-pointer"
+                >
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const proceed = unsavedNavPrompt.onProceed;
+                    setUnsavedNavPrompt(null);
+                    requireOperatorAuth(() => commitPendingNominalDisposals(proceed));
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00c853] hover:bg-[#00e05d] text-slate-950 font-extrabold shadow-md shadow-emerald-950/50 transition-all cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save &amp; Continue</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>

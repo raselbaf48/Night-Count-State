@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Shield,
@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { DayState, OperatorProfile, UserRole, WingConfig } from '../types/nightCount';
-import { getUnitAirmen, hasUnitUpdatedStateForDate } from '../utils/storage';
+import { getActiveUnitAirmen, hasUnitUpdatedStateForDate } from '../utils/storage';
 
 interface SidebarProps {
   wings: WingConfig[];
@@ -22,6 +22,7 @@ interface SidebarProps {
   dayState: DayState;
   operator: OperatorProfile | null;
   operatorRole?: UserRole | 'GUEST';
+  isMasterSession?: boolean;
   brandTitle?: string;
   canAccessSettings?: boolean;
   showOverview?: boolean;
@@ -35,6 +36,7 @@ interface SidebarProps {
   onSelectWing: (wing: WingConfig) => void;
   onSelectUnit: (unitName: string, wingId?: string) => void;
   onOpenSettings: () => void;
+  onOpenMasterControlCenter: () => void;
   onLogout: () => void;
 }
 
@@ -45,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   dayState,
   operator,
   operatorRole = 'USER',
+  isMasterSession = false,
   brandTitle = 'BAF BASE ZHR',
   canAccessSettings = true,
   showOverview = true,
@@ -58,16 +61,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectWing,
   onSelectUnit,
   onOpenSettings,
+  onOpenMasterControlCenter,
   onLogout,
 }) => {
   const [overviewOpen, setOverviewOpen] = useState(true);
   const [squadronsOpen, setSquadronsOpen] = useState(true);
+  const logoTapRef = useRef<{ count: number; lastTapAt: number }>({ count: 0, lastTapAt: 0 });
 
   const activeWing = wings.find((w) => w.id === activeWingId) || wings[0];
 
   const handleNavClick = (fn: () => void) => {
     fn();
     onCloseMobile();
+  };
+
+  const handleLogoTap = () => {
+    const now = Date.now();
+    const prev = logoTapRef.current;
+    const nextCount = now - prev.lastTapAt <= 2500 ? prev.count + 1 : 1;
+    if (nextCount >= 5) {
+      logoTapRef.current = { count: 0, lastTapAt: 0 };
+      onOpenMasterControlCenter();
+    } else {
+      logoTapRef.current = { count: nextCount, lastTapAt: now };
+    }
   };
 
   const renderSidebarBody = (compact: boolean) => (
@@ -79,11 +96,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[#083827] border border-emerald-500/30 flex items-center justify-center shrink-0 p-1 shadow-inner">
+          <div
+            onClick={handleLogoTap}
+            className="w-9 h-9 rounded-lg bg-[#083827] border border-emerald-500/30 flex items-center justify-center shrink-0 p-1 shadow-inner cursor-pointer"
+          >
             <img
               src="/air-force-logo.png"
               alt="BAF Crest"
-              className="w-full h-full object-contain"
+              draggable={false}
+              className="w-full h-full object-contain select-none"
             />
           </div>
           {!compact && (
@@ -236,7 +257,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ) : (
                         displayUnits.map((unitName) => {
                           const isActive = activeTab === unitName;
-                          const unitAirmenCount = getUnitAirmen(dayState, unitName).length;
+                          const unitAirmenCount = getActiveUnitAirmen(dayState, unitName).length;
                           const isUpdatedToday =
                             operatorRole === 'GUEST' ||
                             hasUnitUpdatedStateForDate(dayState, unitName);
@@ -310,9 +331,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="text-xs font-bold text-white truncate">
                     {operator.rank} {operator.name}
                   </div>
-                  <div className="text-[10px] font-medium text-emerald-400 tabular-nums truncate">
-                    BD/{operator.bdNo}
-                    {operatorRole ? ` • ${operatorRole}` : ''}
+                  <div className="text-[10px] font-medium text-emerald-400 tabular-nums truncate flex items-center gap-1.5">
+                    <span>
+                      BD/{operator.bdNo}
+                      {operatorRole ? ` • ${operatorRole}` : ''}
+                    </span>
+                    {isMasterSession && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[9px] font-extrabold uppercase">
+                        MASTER
+                      </span>
+                    )}
                   </div>
                 </>
               ) : (

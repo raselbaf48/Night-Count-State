@@ -6,14 +6,16 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth, db, ensureAnonymousAuth, handleFirestoreError, OperationType } from '../firebase';
-import { DayState, LoginHistoryEntry, PreparedByInfo, RolePermissionsConfig, WingConfig } from '../types/nightCount';
+import { DayState, LoginHistoryEntry, MasterAuthConfig, PreparedByInfo, RolePermissionsConfig, WingConfig } from '../types/nightCount';
 import { INITIAL_PREPARED_BY } from '../data/initialData';
 import { sanitizeRolePermissionsConfig, sanitizeWingsConfig } from './storage';
+import { sanitizeMasterAuthConfig } from './masterAuth';
 
 const DAYS_COLLECTION = 'night_count_days';
 const META_COLLECTION = 'night_count_meta';
 const SETTINGS_DOC_ID = 'settings';
 const INDEX_DOC_ID = 'index';
+const MASTER_AUTH_DOC_ID = 'master_auth';
 
 export interface CloudSettings {
   preparedBy: PreparedByInfo;
@@ -437,3 +439,72 @@ export async function uploadSettingsToCloud(settings: CloudSettings): Promise<vo
     handleFirestoreError(err, OperationType.WRITE, settingsPath);
   }
 }
+
+export async function downloadMasterAuthFromCloud(): Promise<MasterAuthConfig | null> {
+  try {
+    const user = auth.currentUser ?? (await ensureAnonymousAuth());
+    if (!user) return null;
+    const snap = await getDocPreferServer(META_COLLECTION, MASTER_AUTH_DOC_ID);
+    if (!snap || !snap.exists()) return null;
+    return sanitizeMasterAuthConfig(snap.data());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    if (isOfflineOrUnavailableError(err) || msg.includes('permission')) {
+      return null;
+    }
+    return null;
+  }
+}
+
+export async function uploadMasterAuthToCloud(
+  config: MasterAuthConfig
+): Promise<{ synced: boolean; permissionPending?: boolean }> {
+  const user = auth.currentUser ?? (await ensureAnonymousAuth());
+  if (!user) {
+    return { synced: false };
+  }
+  const clean = sanitizeMasterAuthConfig(config);
+  if (!clean) return { synced: false };
+
+  const masterRef = doc(db, META_COLLECTION, MASTER_AUTH_DOC_ID);
+
+  try {
+    const existingSnap = await getDocPreferServer(META_COLLECTION, MASTER_AUTH_DOC_ID);
+    if (!existingSnap) {
+      return { synced: false };
+    }
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      await setDoc(masterRef, {
+        ...clean,
+        createdAt: existingData.createdAt ?? serverTimestamp(),
+        createdBy: existingData.createdBy ?? user.uid,
+        updatedAt: serverTimestamp(),
+        updatedBy: user.uid,
+      });
+    } else {
+      await setDoc(masterRef, {
+        ...clean,
+        createdAt: serverTimestamp(),
+        createdBy: user.uid,
+        updatedAt: serverTimestamp(),
+        updatedBy: user.uid,
+      });
+    }
+    return { synced: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    if (code === 'permission-denied' || msg.includes('permission')) {
+      return { synced: false, permissionPending: true };
+    }
+    if (isOfflineOrUnavailableError(err)) {
+      return { synced: false };
+    }
+    return { synced: false };
+  }
+}
+

@@ -30,6 +30,8 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  ShieldAlert,
+  UserCheck,
 } from 'lucide-react';
 import {
   Airman,
@@ -53,12 +55,15 @@ import {
 import {
   ALL_PERMISSION_KEYS,
   DEFAULT_ROLE_PERMISSIONS,
+  canEnableDisabledAirman,
   canManageRolePermission,
   findExistingBdConflict,
+  getAirmanEffectiveRole,
   getAllAirmenAcrossUnits,
   getAllConfiguredUnits,
   getRolePermissionLevel,
   hasRolePermission,
+  isLowerRoleRemovingHigherRole,
 } from '../utils/storage';
 
 export type SettingsTabId =
@@ -104,7 +109,15 @@ interface SettingsModalProps {
   onDeleteUnitFromWing: (wingId: string, unitName: string) => void;
   onOpenUnitNominalRoll: (unitName: string) => void;
   onAddAirmanFromSettings: (airman: Omit<Airman, 'id'>) => void;
-  onDeleteAirmanFromSettings: (unitName: string, airmanId: string) => void;
+  onDeleteAirmanFromSettings: (
+    unitName: string,
+    airmanId: string
+  ) => { outcome: 'removed' | 'disabled' | 'blocked'; message: string } | void;
+  onEnableAirmanFromSettings?: (
+    unitName: string,
+    airmanId: string
+  ) => { ok: boolean; message: string };
+  isMasterSession?: boolean;
   onUpdateUserProfile: (
     unitName: string,
     airmanId: string,
@@ -419,6 +432,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenUnitNominalRoll,
   onAddAirmanFromSettings,
   onDeleteAirmanFromSettings,
+  onEnableAirmanFromSettings,
+  isMasterSession = false,
   onUpdateUserProfile,
   restrictedUnitName,
 }) => {
@@ -443,7 +458,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newUserRole, setNewUserRole] = useState<UserRole>('USER');
   const [newUserAdminPin, setNewUserAdminPin] = useState('');
   const [userActionFeedback, setUserActionFeedback] = useState<{
-    type: 'ok' | 'err';
+    type: 'ok' | 'warn' | 'err';
     text: string;
   } | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
@@ -501,7 +516,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [noticeDraft, setNoticeDraft] = useState(appNotice);
   const [noticeSavedFeedback, setNoticeSavedFeedback] = useState(false);
 
-  const isOwner = operatorRole === 'OWNER';
+  const isOwner = operatorRole === 'OWNER' || isMasterSession;
+  const effectiveActorRole: UserRole | 'GUEST' | 'MASTER' = isMasterSession
+    ? 'MASTER'
+    : operatorRole;
   const visibleNavItems = isOwner
     ? NAV_ITEMS
     : NAV_ITEMS.filter((item) => hasRolePermission(operatorRole, item.permKey, rolePermissions));
@@ -600,6 +618,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ])
   );
 
+  const disabledUsersCount = allUsers.filter((u) => Boolean(u.disabled)).length;
+
   const filteredUsers = allUsers.filter((u) => {
     if (userUnitFilter !== 'ALL' && u.unit !== userUnitFilter) {
       return false;
@@ -625,6 +645,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       wingLabel.toLowerCase().includes(q) ||
       wingShort.toLowerCase().includes(q) ||
       effectiveRole.toLowerCase().includes(q) ||
+      (u.disabled ? 'disabled' : 'active').includes(q) ||
       (u.currentDuty || '').toLowerCase().includes(q)
     );
   });
@@ -1557,8 +1578,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <ChevronLeft className="w-5 h-5" />
                         </button>
                         <div className="min-w-0">
-                          <div className="text-sm sm:text-base font-extrabold tracking-wide text-white uppercase tabular-nums truncate">
-                            BD/{selectedUser.bdNo || '-'}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm sm:text-base font-extrabold tracking-wide text-white uppercase tabular-nums truncate">
+                              BD/{selectedUser.bdNo || '-'}
+                            </span>
+                            {selectedUser.disabled && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/45 text-[10px] font-extrabold text-amber-300 uppercase">
+                                Disabled
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs font-semibold text-slate-300 truncate">
                             {selectedUser.rank} {selectedUser.name}
@@ -1568,6 +1596,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       {canEditUsers && (
                         <div className="flex items-center gap-2 shrink-0">
+                          {selectedUser.disabled &&
+                            onEnableAirmanFromSettings &&
+                            canEnableDisabledAirman(effectiveActorRole, selectedUser) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onRequireAuth(() => {
+                                    const res = onEnableAirmanFromSettings(
+                                      selectedUser.unit,
+                                      selectedUser.id
+                                    );
+                                    setProfileFeedback({
+                                      type: res.ok ? 'ok' : 'err',
+                                      text: res.message,
+                                    });
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border bg-emerald-600 hover:bg-emerald-500 border-emerald-400 text-slate-950 text-xs font-extrabold transition-colors cursor-pointer"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                <span>Enable</span>
+                              </button>
+                            )}
+
                           <button
                             type="button"
                             onClick={() => {
@@ -1588,43 +1640,97 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span>{isEditingProfile ? 'Cancel Edit' : 'Edit Profile'}</span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (confirmDeleteUserId !== selectedUser.id) {
-                                setConfirmDeleteUserId(selectedUser.id);
-                              } else {
-                                onRequireAuth(() => {
-                                  const removedLabel = `${selectedUser.rank} ${selectedUser.name}`;
-                                  const removedUnit = selectedUser.unit;
-                                  onDeleteAirmanFromSettings(removedUnit, selectedUser.id);
-                                  setConfirmDeleteUserId(null);
-                                  setSelectedUserRef(null);
-                                  setIsEditingProfile(false);
-                                  setUserActionFeedback({
-                                    type: 'ok',
-                                    text: `Removed ${removedLabel} from ${removedUnit}.`,
+                          {!(
+                            selectedUser.disabled &&
+                            isLowerRoleRemovingHigherRole(effectiveActorRole, selectedUser)
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirmDeleteUserId !== selectedUser.id) {
+                                  setConfirmDeleteUserId(selectedUser.id);
+                                } else {
+                                  onRequireAuth(() => {
+                                    const removedLabel = `${selectedUser.rank} ${selectedUser.name}`;
+                                    const removedUnit = selectedUser.unit;
+                                    const res = onDeleteAirmanFromSettings(
+                                      removedUnit,
+                                      selectedUser.id
+                                    );
+                                    setConfirmDeleteUserId(null);
+                                    if (res && res.outcome === 'blocked') {
+                                      setProfileFeedback({ type: 'err', text: res.message });
+                                      return;
+                                    }
+                                    setSelectedUserRef(null);
+                                    setIsEditingProfile(false);
+                                    setUserActionFeedback({
+                                      type: res?.outcome === 'disabled' ? 'warn' : 'ok',
+                                      text:
+                                        res?.message ||
+                                        `Removed ${removedLabel} from ${removedUnit}.`,
+                                    });
                                   });
-                                });
+                                }
+                              }}
+                              title={
+                                isLowerRoleRemovingHigherRole(effectiveActorRole, selectedUser)
+                                  ? confirmDeleteUserId === selectedUser.id
+                                    ? 'Click again to temporarily disable this higher-role account'
+                                    : `Temporarily disable ${selectedUser.rank} ${selectedUser.name}`
+                                  : confirmDeleteUserId === selectedUser.id
+                                    ? 'Click again to confirm delete'
+                                    : `Remove ${selectedUser.rank} ${selectedUser.name}`
                               }
-                            }}
-                            title={
-                              confirmDeleteUserId === selectedUser.id
-                                ? 'Click again to confirm delete'
-                                : `Remove ${selectedUser.rank} ${selectedUser.name}`
-                            }
-                            className={`inline-flex items-center gap-1.5 p-2 rounded-xl border transition-colors cursor-pointer ${
-                              confirmDeleteUserId === selectedUser.id
-                                ? 'bg-rose-600 text-white border-rose-500 px-3 text-xs font-bold'
-                                : 'bg-rose-950/40 hover:bg-rose-950/70 border-rose-700/45 text-rose-400'
-                            }`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                            {confirmDeleteUserId === selectedUser.id && <span>Confirm Delete</span>}
-                          </button>
+                              className={`inline-flex items-center gap-1.5 p-2 rounded-xl border transition-colors cursor-pointer ${
+                                isLowerRoleRemovingHigherRole(effectiveActorRole, selectedUser)
+                                  ? confirmDeleteUserId === selectedUser.id
+                                    ? 'bg-amber-600 text-slate-950 border-amber-400 px-3 text-xs font-extrabold'
+                                    : 'bg-amber-950/40 hover:bg-amber-950/70 border-amber-600/45 text-amber-300'
+                                  : confirmDeleteUserId === selectedUser.id
+                                    ? 'bg-rose-600 text-white border-rose-500 px-3 text-xs font-bold'
+                                    : 'bg-rose-950/40 hover:bg-rose-950/70 border-rose-700/45 text-rose-400'
+                              }`}
+                            >
+                              {isLowerRoleRemovingHigherRole(effectiveActorRole, selectedUser) ? (
+                                <ShieldAlert className="w-4 h-4" />
+                              ) : (
+                                <Trash2 className="w-4 h-4" />
+                              )}
+                              {confirmDeleteUserId === selectedUser.id && (
+                                <span>
+                                  {isLowerRoleRemovingHigherRole(effectiveActorRole, selectedUser)
+                                    ? 'Confirm Disable'
+                                    : 'Confirm Delete'}
+                                </span>
+                              )}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
+
+                    {selectedUser.disabled && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium border bg-amber-950/45 border-amber-500/40 text-amber-200">
+                        <div className="flex items-start gap-2">
+                          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="font-bold text-amber-300">
+                              Account Temporarily Disabled
+                            </div>
+                            <div className="text-[11px] text-amber-200/85 mt-0.5">
+                              Excluded from active Nominal Roll &amp; Night Count
+                              {selectedUser.disabledBy
+                                ? ` · Disabled by ${selectedUser.disabledBy}`
+                                : ''}
+                              .
+                              {!canEnableDisabledAirman(effectiveActorRole, selectedUser) &&
+                                ` Only ${getAirmanEffectiveRole(selectedUser)}+ or Master Controller can re-enable.`}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {profileFeedback && (
                       <div
@@ -1966,6 +2072,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                         <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
                           Manage {allUsers.length} total users
+                          {disabledUsersCount > 0 && (
+                            <span className="ml-1.5 text-amber-300 font-semibold">
+                              ({disabledUsersCount} temporarily disabled)
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -2040,11 +2151,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-medium border ${
                           userActionFeedback.type === 'ok'
                             ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                            : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                            : userActionFeedback.type === 'warn'
+                              ? 'bg-amber-950/45 border-amber-500/40 text-amber-200'
+                              : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
                         }`}
                       >
                         {userActionFeedback.type === 'ok' ? (
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : userActionFeedback.type === 'warn' ? (
+                          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
                         ) : (
                           <AlertCircle className="w-4 h-4 shrink-0" />
                         )}
@@ -2266,8 +2381,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <tr
                                   key={user.id}
                                   onClick={() => openUserProfile(user)}
-                                  title="Click to view or edit Role & Admin Login PIN"
-                                  className="hover:bg-[#101e35] transition-colors cursor-pointer"
+                                  title={
+                                    user.disabled
+                                      ? 'Temporarily Disabled — click to inspect or re-enable'
+                                      : 'Click to view or edit Role & Admin Login PIN'
+                                  }
+                                  className={`transition-colors cursor-pointer ${
+                                    user.disabled
+                                      ? 'bg-amber-950/15 hover:bg-amber-950/30 opacity-85'
+                                      : 'hover:bg-[#101e35]'
+                                  }`}
                                 >
                                   <td className="py-3 px-3 text-slate-400 tabular-nums font-medium">
                                     {idx + 1}
@@ -2285,11 +2408,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     {wingDisplay}
                                   </td>
                                   <td className="py-3 px-3">
-                                    <span
-                                      className={`inline-flex items-center px-2.5 py-0.5 rounded border text-[10px] font-bold tracking-wide uppercase ${roleBadgeStyle}`}
-                                    >
-                                      {userRole}
-                                    </span>
+                                    <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                                      <span
+                                        className={`inline-flex items-center px-2.5 py-0.5 rounded border text-[10px] font-bold tracking-wide uppercase ${roleBadgeStyle}`}
+                                      >
+                                        {userRole}
+                                      </span>
+                                      {user.disabled && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded border bg-amber-500/20 border-amber-500/50 text-[10px] font-extrabold tracking-wide uppercase text-amber-300">
+                                          DISABLED
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                 </tr>
                               );

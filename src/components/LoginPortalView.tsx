@@ -13,13 +13,22 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { DayState, OperatorProfile, Rank, UserRole, WingConfig } from '../types/nightCount';
-import { BAF_ALL_RANKS, BAF_FLIGHTS, BAF_TRADES } from '../data/initialData';
+import {
+  DayState,
+  MasterAuthConfig,
+  OperatorProfile,
+  Rank,
+  UserRole,
+  WingConfig,
+} from '../types/nightCount';
+import { BAF_ALL_RANKS, BAF_TRADES } from '../data/initialData';
 import {
   findExistingBdConflict,
   findOperatorByBd,
+  findRegisteredUnitConflict,
   getAllConfiguredUnits,
 } from '../utils/storage';
+import { verifyMasterCredentials } from '../utils/masterAuth';
 
 export interface SignUpPayload {
   unit: string;
@@ -28,29 +37,37 @@ export interface SignUpPayload {
   bdNo: string;
   name: string;
   trade: string;
-  flight: string;
+  flight?: string;
 }
 
-type RegisterFieldKey = 'unit' | 'wing' | 'rank' | 'bdNo' | 'name' | 'trade' | 'flight';
+type RegisterFieldKey = 'unit' | 'wing' | 'rank' | 'bdNo' | 'name' | 'trade';
 
 interface LoginPortalViewProps {
   dayState: DayState;
   wings: WingConfig[];
   recentUserIds: string[];
+  masterAuthConfig: MasterAuthConfig | null;
   onRemoveRecentUserId: (bdNo: string) => void;
   onLogin: (operator: OperatorProfile) => void;
   onSignUp: (payload: SignUpPayload) => { ok: boolean; error?: string };
   onGuestLogin: () => void;
+  onOpenMasterControlCenter: () => void;
+  onMasterLogin: (masterUserId: string) => void;
+  onRefreshMasterAuth?: () => Promise<MasterAuthConfig | null>;
 }
 
 export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   dayState,
   wings,
   recentUserIds,
+  masterAuthConfig,
   onRemoveRecentUserId,
   onLogin,
   onSignUp,
   onGuestLogin,
+  onOpenMasterControlCenter,
+  onMasterLogin,
+  onRefreshMasterAuth,
 }) => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [userId, setUserId] = useState<string>('');
@@ -63,7 +80,22 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const [registerSuccess, setRegisterSuccess] = useState<string | null>(null);
 
   const pinInputRef = useRef<HTMLInputElement>(null);
+  const logoTapRef = useRef<{ count: number; lastTapAt: number }>({ count: 0, lastTapAt: 0 });
+  const pinCheckSeqRef = useRef(0);
+  const masterLoginFiredRef = useRef(false);
   const allConfiguredUnits = useMemo(() => getAllConfiguredUnits(wings), [wings]);
+
+  const handleLogoTap = () => {
+    const now = Date.now();
+    const prev = logoTapRef.current;
+    const nextCount = now - prev.lastTapAt <= 2500 ? prev.count + 1 : 1;
+    if (nextCount >= 5) {
+      logoTapRef.current = { count: 0, lastTapAt: 0 };
+      onOpenMasterControlCenter();
+    } else {
+      logoTapRef.current = { count: nextCount, lastTapAt: now };
+    }
+  };
 
   // Register form state — NO box is pre-filled by default, all use floating notched-border labels
   const [regUnit, setRegUnit] = useState<string>('');
@@ -75,7 +107,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const [regName, setRegName] = useState<string>('');
   const [regTrade, setRegTrade] = useState<string>('');
   const [isCustomTrade, setIsCustomTrade] = useState<boolean>(false);
-  const [regFlight, setRegFlight] = useState<string>('');
   const [focusedRegField, setFocusedRegField] = useState<RegisterFieldKey | null>(null);
   const [registerError, setRegisterError] = useState<string | null>(null);
 
@@ -126,19 +157,30 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     const configuredPin = (matchedAirman?.adminPin || '').trim();
     const isElevated =
       role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'OWNER';
+    const isDisabled = Boolean(matchedAirman?.disabled);
     const requiresPin = Boolean(
-      matchedOperator && (isElevated || Boolean(configuredPin))
+      matchedAirman &&
+        matchedOperator &&
+        (!isDisabled || role === 'OWNER') &&
+        (isElevated || Boolean(configuredPin))
     );
     const expectedPin = configuredPin || '1124';
     return {
       matchedOperator,
       matchedAirman,
       role,
+      isDisabled,
       requiresPin,
       expectedPin,
       hasCustomPin: Boolean(configuredPin),
     };
   };
+
+  const isMasterIdMatch = useMemo(() => {
+    if (!masterAuthConfig?.userId) return false;
+    const clean = userId.trim().toLowerCase();
+    return Boolean(clean) && clean === masterAuthConfig.userId.trim().toLowerCase();
+  }, [masterAuthConfig, userId]);
 
   const activePinDetails = useMemo(
     () => getAccountPinDetails(userId),
@@ -146,32 +188,49 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     [dayState, userId]
   );
 
-  // Automatically focus the PIN input box when a 6-digit elevated User ID is entered
+  const shouldShowPinBox = isMasterIdMatch || activePinDetails.requiresPin;
+
+  // Automatically focus the PIN input box when a privileged User ID or Master ID is entered
   useEffect(() => {
-    if (mode === 'login' && activePinDetails.requiresPin) {
+    if (mode === 'login' && shouldShowPinBox) {
       setShowRecentMenu(false);
       const timer = window.setTimeout(() => {
         pinInputRef.current?.focus();
       }, 30);
       return () => window.clearTimeout(timer);
     }
-  }, [mode, activePinDetails.requiresPin, userId]);
+  }, [mode, shouldShowPinBox, userId]);
 
   const handleUserIdChange = (raw: string) => {
-    const digits = raw.replace(/\D/g, '').slice(0, 6);
-    setUserId(digits);
+    const nextVal = raw.replace(/\s/g, '').slice(0, 40);
+    pinCheckSeqRef.current += 1;
+    masterLoginFiredRef.current = false;
+    setUserId(nextVal);
     setLoginPin('');
     setError(null);
     setRegisterSuccess(null);
   };
 
   const handlePinChange = (rawPin: string) => {
-    const cleanPin = rawPin.replace(/\s/g, '').slice(0, 12);
+    const cleanPin = rawPin.replace(/\s/g, '').slice(0, 24);
     setLoginPin(cleanPin);
     setError(null);
+    if (isMasterIdMatch && masterAuthConfig && cleanPin.length >= 4) {
+      const seq = ++pinCheckSeqRef.current;
+      const attemptId = userId;
+      void verifyMasterCredentials(masterAuthConfig, attemptId, cleanPin).then((ok) => {
+        if (ok && seq === pinCheckSeqRef.current && !masterLoginFiredRef.current) {
+          masterLoginFiredRef.current = true;
+          onMasterLogin(masterAuthConfig.userId);
+        }
+      });
+      return;
+    }
     if (
       activePinDetails.requiresPin &&
+      activePinDetails.matchedAirman &&
       activePinDetails.matchedOperator &&
+      (!activePinDetails.isDisabled || activePinDetails.role === 'OWNER') &&
       cleanPin &&
       cleanPin === activePinDetails.expectedPin
     ) {
@@ -179,18 +238,67 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     }
   };
 
-  const loginWithId = (rawId: string, providedPin?: string) => {
+  const loginWithId = async (rawId: string, providedPin?: string) => {
     setError(null);
     const cleanId = rawId.trim();
+    if (!cleanId) {
+      setError('Enter your 6-digit BD No or Master User ID.');
+      return;
+    }
+
+    let activeMasterConfig = masterAuthConfig;
+    if (!activeMasterConfig && onRefreshMasterAuth) {
+      activeMasterConfig = await onRefreshMasterAuth();
+    }
+
+    if (
+      activeMasterConfig &&
+      cleanId.toLowerCase() === activeMasterConfig.userId.trim().toLowerCase()
+    ) {
+      const candidatePin = (providedPin !== undefined ? providedPin : loginPin).trim();
+      if (!candidatePin) {
+        setShowRecentMenu(false);
+        setError('Enter your Master PIN to continue.');
+        window.setTimeout(() => pinInputRef.current?.focus(), 20);
+        return;
+      }
+      const ok = await verifyMasterCredentials(activeMasterConfig, cleanId, candidatePin);
+      if (!ok) {
+        setError('Invalid Master PIN. Please enter the correct PIN.');
+        window.setTimeout(() => pinInputRef.current?.focus(), 20);
+        return;
+      }
+      if (!masterLoginFiredRef.current) {
+        masterLoginFiredRef.current = true;
+        onMasterLogin(activeMasterConfig.userId);
+      }
+      return;
+    }
+
     if (!/^\d{6}$/.test(cleanId)) {
-      setError('Enter your 6-digit BD No as User ID.');
+      if (!activeMasterConfig) {
+        setError(
+          'Master User ID is not configured or synced on this browser yet. Tap the logo 5 times to set up Master Control Center, or enter a 6-digit BD No.'
+        );
+      } else {
+        setError(
+          'User ID not recognized. Enter a 6-digit BD No or your configured Master User ID.'
+        );
+      }
       return;
     }
 
     const details = getAccountPinDetails(cleanId);
-    if (!details.matchedOperator) {
+    if (!details.matchedAirman || !details.matchedOperator) {
       setError(
         'User ID (BD No) not found in Nominal Roll. Please Register or use Guest Login.'
+      );
+      return;
+    }
+
+    if (details.isDisabled && details.role !== 'OWNER') {
+      setError(
+        'This account is temporarily disabled. A higher-role administrator or Master Controller must re-enable it before login.'
       );
       return;
     }
@@ -216,21 +324,27 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setShowRecentMenu(false);
-    loginWithId(userId, loginPin);
+    void loginWithId(userId, loginPin);
   };
 
   const handleSelectRecent = (id: string) => {
+    pinCheckSeqRef.current += 1;
+    masterLoginFiredRef.current = false;
     setUserId(id);
     setLoginPin('');
     setShowRecentMenu(false);
     setError(null);
     setRegisterSuccess(null);
+    const isMaster = Boolean(
+      masterAuthConfig?.userId &&
+        id.trim().toLowerCase() === masterAuthConfig.userId.trim().toLowerCase()
+    );
     const details = getAccountPinDetails(id);
-    if (details.requiresPin) {
+    if (isMaster || details.requiresPin) {
       window.setTimeout(() => pinInputRef.current?.focus(), 30);
       return;
     }
-    loginWithId(id, '');
+    void loginWithId(id, '');
   };
 
   const resetRegisterForm = () => {
@@ -243,7 +357,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     setRegName('');
     setRegTrade('');
     setIsCustomTrade(false);
-    setRegFlight('');
     setFocusedRegField(null);
     setRegisterError(null);
   };
@@ -261,6 +374,13 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     if (val === '__CUSTOM__') {
       setIsCustomUnit(true);
       setRegUnit('');
+      return;
+    }
+    const existingUnit = findRegisteredUnitConflict(dayState, val);
+    if (existingUnit) {
+      setRegisterError(
+        `${existingUnit.unit} is already registered and cannot be registered again.`
+      );
       return;
     }
     setRegUnit(val);
@@ -327,8 +447,12 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
       setRegisterError('Please select or enter your Trade.');
       return;
     }
-    if (!regFlight) {
-      setRegisterError('Please select your Flight.');
+
+    const registeredUnitConflict = findRegisteredUnitConflict(dayState, cleanUnit);
+    if (registeredUnitConflict) {
+      setRegisterError(
+        `${registeredUnitConflict.unit} is already registered. You cannot register an already-registered Office / Sqn.`
+      );
       return;
     }
 
@@ -344,7 +468,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
       bdNo: cleanBd,
       name: cleanName,
       trade: cleanTrade,
-      flight: regFlight,
+      flight: 'N/A',
     });
 
     if (!res.ok) {
@@ -401,7 +525,9 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
           <img
             src="/air-force-logo.png"
             alt="Bangladesh Air Force Crest"
-            className="w-16 h-16 object-contain mb-3.5 drop-shadow-[0_0_6px_rgba(255,255,255,0.28)]"
+            draggable={false}
+            onClick={handleLogoTap}
+            className="w-16 h-16 object-contain mb-3.5 drop-shadow-[0_0_6px_rgba(255,255,255,0.28)] select-none cursor-pointer"
           />
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-[10px] font-bold tracking-wider uppercase">
@@ -454,8 +580,11 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 <input
                   id="portal-user-id"
                   type="text"
-                  inputMode="numeric"
-                  maxLength={6}
+                  inputMode="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  maxLength={40}
                   value={userId}
                   onFocus={() => {
                     setIsFocused(true);
@@ -527,19 +656,20 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 </div>
               )}
 
-              {/* Super Admin / Admin Login PIN Box — automatically shown when an Admin / Super Admin / Owner User ID is entered */}
-              {activePinDetails.requiresPin && activePinDetails.matchedOperator && (
+              {/* Master / Super Admin / Admin Login PIN Box — automatically shown when an elevated or Master User ID is entered */}
+              {shouldShowPinBox && (isMasterIdMatch || activePinDetails.matchedOperator) && (
                 <div className="space-y-2 pt-0.5 animate-in fade-in duration-150">
                   <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px]">
                     <div className="flex items-center gap-1.5 text-emerald-300 font-semibold truncate">
                       <KeyRound className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       <span className="truncate">
-                        {activePinDetails.matchedOperator.rank}{' '}
-                        {activePinDetails.matchedOperator.name}
+                        {isMasterIdMatch
+                          ? `Master Controller (${masterAuthConfig?.userId})`
+                          : `${activePinDetails.matchedOperator?.rank} ${activePinDetails.matchedOperator?.name}`}
                       </span>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider shrink-0">
-                      {activePinDetails.role}
+                      {isMasterIdMatch ? 'MASTER' : activePinDetails.role}
                     </span>
                   </div>
 
@@ -554,14 +684,14 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           : 'top-[calc(50%+2px)] -translate-y-1/2 text-xs text-slate-400'
                       }`}
                     >
-                      SUPER ADMIN / ADMIN LOGIN PIN
+                      {isMasterIdMatch ? 'MASTER CONTROL PIN' : 'SUPER ADMIN / ADMIN LOGIN PIN'}
                     </label>
                     <input
                       ref={pinInputRef}
                       id="portal-login-pin"
                       type={showPinText ? 'text' : 'password'}
-                      inputMode="numeric"
-                      maxLength={12}
+                      inputMode={isMasterIdMatch ? 'text' : 'numeric'}
+                      maxLength={24}
                       value={loginPin}
                       onFocus={() => setIsPinFocused(true)}
                       onBlur={() => setIsPinFocused(false)}
@@ -588,7 +718,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
 
                   <div className="text-[10px] text-slate-400 px-1 flex items-center justify-between">
                     <span>PIN match করলে সাথে সাথে Auto Login হবে</span>
-                    {!activePinDetails.hasCustomPin && (
+                    {!isMasterIdMatch && !activePinDetails.hasCustomPin && (
                       <span className="text-amber-300/90 font-semibold tabular-nums">
                         Default PIN: 1124
                       </span>
@@ -683,15 +813,25 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                     )}`}
                   >
                     <option value="" disabled hidden></option>
-                    {unitOptionsForSelectedWing.map((unitName) => (
-                      <option
-                        key={`reg-u-${unitName}`}
-                        value={unitName}
-                        className="bg-[#0b1424] text-slate-100"
-                      >
-                        {unitName}
-                      </option>
-                    ))}
+                    {unitOptionsForSelectedWing.map((unitName) => {
+                      const alreadyRegistered = Boolean(
+                        findRegisteredUnitConflict(dayState, unitName)
+                      );
+                      return (
+                        <option
+                          key={`reg-u-${unitName}`}
+                          value={unitName}
+                          disabled={alreadyRegistered}
+                          className={
+                            alreadyRegistered
+                              ? 'bg-[#0b1424] text-slate-500'
+                              : 'bg-[#0b1424] text-slate-100'
+                          }
+                        >
+                          {alreadyRegistered ? `${unitName} (Already Registered)` : unitName}
+                        </option>
+                      );
+                    })}
                     <option
                       value="__CUSTOM__"
                       className="bg-[#0b1424] text-emerald-400 font-semibold"
@@ -772,6 +912,31 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <div className="relative pt-1">
                 <label
+                  htmlFor="register-bd"
+                  className={getFloatLabelClass('bdNo', regBdNo)}
+                >
+                  USER ID (BD No)
+                </label>
+                <input
+                  id="register-bd"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={regBdNo}
+                  onFocus={() => setFocusedRegField('bdNo')}
+                  onBlur={() => setFocusedRegField((prev) => (prev === 'bdNo' ? null : prev))}
+                  onChange={(e) => {
+                    setRegBdNo(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setRegisterError(null);
+                  }}
+                  className={`w-full bg-[#08101e] rounded-xl px-3.5 py-3 text-xs font-semibold text-white tracking-wider tabular-nums focus:outline-none transition-colors border ${getFieldBorderClass(
+                    'bdNo'
+                  )}`}
+                />
+              </div>
+
+              <div className="relative pt-1">
+                <label
                   htmlFor="register-rank"
                   className={getFloatLabelClass('rank', regRank)}
                 >
@@ -798,57 +963,32 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                   ))}
                 </select>
               </div>
-
-              <div className="relative pt-1">
-                <label
-                  htmlFor="register-bd"
-                  className={getFloatLabelClass('bdNo', regBdNo)}
-                >
-                  USER ID (BD No)
-                </label>
-                <input
-                  id="register-bd"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={regBdNo}
-                  onFocus={() => setFocusedRegField('bdNo')}
-                  onBlur={() => setFocusedRegField((prev) => (prev === 'bdNo' ? null : prev))}
-                  onChange={(e) => {
-                    setRegBdNo(e.target.value.replace(/\D/g, '').slice(0, 6));
-                    setRegisterError(null);
-                  }}
-                  className={`w-full bg-[#08101e] rounded-xl px-3.5 py-3 text-xs font-semibold text-white tracking-wider tabular-nums focus:outline-none transition-colors border ${getFieldBorderClass(
-                    'bdNo'
-                  )}`}
-                />
-              </div>
-            </div>
-
-            <div className="relative pt-1">
-              <label
-                htmlFor="register-name"
-                className={getFloatLabelClass('name', regName)}
-              >
-                Name
-              </label>
-              <input
-                id="register-name"
-                type="text"
-                value={regName}
-                onFocus={() => setFocusedRegField('name')}
-                onBlur={() => setFocusedRegField((prev) => (prev === 'name' ? null : prev))}
-                onChange={(e) => {
-                  setRegName(e.target.value);
-                  setRegisterError(null);
-                }}
-                className={`w-full bg-[#08101e] rounded-xl px-3.5 py-3 text-xs font-semibold text-white focus:outline-none transition-colors border ${getFieldBorderClass(
-                  'name'
-                )}`}
-              />
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
+              <div className="relative pt-1">
+                <label
+                  htmlFor="register-name"
+                  className={getFloatLabelClass('name', regName)}
+                >
+                  Name
+                </label>
+                <input
+                  id="register-name"
+                  type="text"
+                  value={regName}
+                  onFocus={() => setFocusedRegField('name')}
+                  onBlur={() => setFocusedRegField((prev) => (prev === 'name' ? null : prev))}
+                  onChange={(e) => {
+                    setRegName(e.target.value);
+                    setRegisterError(null);
+                  }}
+                  className={`w-full bg-[#08101e] rounded-xl px-3.5 py-3 text-xs font-semibold text-white focus:outline-none transition-colors border ${getFieldBorderClass(
+                    'name'
+                  )}`}
+                />
+              </div>
+
               <div className="relative pt-1">
                 <label
                   htmlFor="register-trade"
@@ -918,35 +1058,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                     </option>
                   </select>
                 )}
-              </div>
-
-              <div className="relative pt-1">
-                <label
-                  htmlFor="register-flight"
-                  className={getFloatLabelClass('flight', regFlight)}
-                >
-                  Flight
-                </label>
-                <select
-                  id="register-flight"
-                  value={regFlight}
-                  onFocus={() => setFocusedRegField('flight')}
-                  onBlur={() => setFocusedRegField((prev) => (prev === 'flight' ? null : prev))}
-                  onChange={(e) => {
-                    setRegFlight(e.target.value);
-                    setRegisterError(null);
-                  }}
-                  className={`w-full bg-[#08101e] rounded-xl pl-3.5 pr-7 py-3 text-xs font-semibold text-white focus:outline-none transition-colors cursor-pointer border ${getFieldBorderClass(
-                    'flight'
-                  )}`}
-                >
-                  <option value="" disabled hidden></option>
-                  {BAF_FLIGHTS.map((f) => (
-                    <option key={`reg-f-${f}`} value={f} className="bg-[#0b1424] text-slate-100">
-                      {f}
-                    </option>
-                  ))}
-                </select>
               </div>
             </div>
 

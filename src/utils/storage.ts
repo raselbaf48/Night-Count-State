@@ -81,6 +81,58 @@ export function getUnitAirmen(dayState: DayState, unitName: string): Airman[] {
   return Array.isArray(list) ? list : [];
 }
 
+export function getActiveUnitAirmen(dayState: DayState, unitName: string): Airman[] {
+  return getUnitAirmen(dayState, unitName).filter((a) => !a.disabled);
+}
+
+export function getDisabledUnitAirmen(dayState: DayState, unitName: string): Airman[] {
+  return getUnitAirmen(dayState, unitName).filter((a) => Boolean(a.disabled));
+}
+
+export function getAirmanEffectiveRole(airman?: Airman | null): UserRole {
+  if (!airman) return 'USER';
+  if (airman.role) return airman.role;
+  return (airman.bdNo || '').trim() === '474455' ? 'OWNER' : 'USER';
+}
+
+export function getRoleHierarchyLevel(role?: UserRole | 'GUEST' | 'MASTER' | null): number {
+  switch (role) {
+    case 'MASTER':
+      return 5;
+    case 'OWNER':
+      return 4;
+    case 'SUPER_ADMIN':
+      return 3;
+    case 'ADMIN':
+      return 2;
+    case 'USER':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+export function isLowerRoleRemovingHigherRole(
+  actorRole: UserRole | 'GUEST' | 'MASTER',
+  targetAirman?: Airman | null
+): boolean {
+  if (!targetAirman || actorRole === 'MASTER') return false;
+  const targetLevel = getRoleHierarchyLevel(getAirmanEffectiveRole(targetAirman));
+  const actorLevel = getRoleHierarchyLevel(actorRole);
+  return targetLevel > actorLevel;
+}
+
+export function canEnableDisabledAirman(
+  actorRole: UserRole | 'GUEST' | 'MASTER',
+  targetAirman?: Airman | null
+): boolean {
+  if (!targetAirman || actorRole === 'GUEST') return false;
+  if (actorRole === 'MASTER') return true;
+  const targetLevel = getRoleHierarchyLevel(getAirmanEffectiveRole(targetAirman));
+  const actorLevel = getRoleHierarchyLevel(actorRole);
+  return actorLevel >= targetLevel;
+}
+
 export function setUnitAirmen(dayState: DayState, unitName: string, airmen: Airman[]): DayState {
   const sorted = sortAirmenBySeniority(airmen);
   if (unitName === '155 UASU BAF') {
@@ -144,6 +196,32 @@ export function findExistingBdConflict(
       if (conflict) return conflict;
     }
   }
+  return null;
+}
+
+export function findRegisteredUnitConflict(
+  dayState: DayState,
+  unitName: string
+): { unit: string; count: number } | null {
+  const target = unitName.trim().toLowerCase();
+  if (!target) return null;
+
+  if (
+    target === '155 uasu baf' &&
+    Array.isArray(dayState?.airmen155) &&
+    dayState.airmen155.length > 0
+  ) {
+    return { unit: '155 UASU BAF', count: dayState.airmen155.length };
+  }
+
+  if (dayState?.unitAirmen && typeof dayState.unitAirmen === 'object') {
+    for (const [key, list] of Object.entries(dayState.unitAirmen)) {
+      if (key.trim().toLowerCase() === target && Array.isArray(list) && list.length > 0) {
+        return { unit: key, count: list.length };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -899,19 +977,23 @@ export function clearGuestSession(): void {
 
 export function loadVerifiedOperator(): OperatorProfile | null {
   try {
+    const isMaster = sessionStorage.getItem('night_count_master_session') === '1';
     const raw = sessionStorage.getItem(VERIFIED_OPERATOR_SESSION_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const cleanBd = typeof parsed?.bdNo === 'string' ? parsed.bdNo.trim() : '';
+      const validId = isMaster
+        ? cleanBd.length >= 3 && cleanBd.length <= 40
+        : /^\d{6}$/.test(cleanBd);
       if (
         parsed &&
         typeof parsed === 'object' &&
-        typeof parsed.bdNo === 'string' &&
-        /^\d{6}$/.test(parsed.bdNo.trim()) &&
+        validId &&
         typeof parsed.name === 'string' &&
         parsed.name.trim()
       ) {
         return {
-          bdNo: parsed.bdNo.trim(),
+          bdNo: cleanBd,
           rank: String(parsed.rank || ''),
           name: parsed.name.trim(),
           trade: String(parsed.trade || ''),
@@ -1570,6 +1652,12 @@ function mergeUnitRosterWithMaster(
           unit: m.unit,
           role: m.role ?? prev.role,
           adminPin: m.adminPin,
+          disabled: m.disabled ? true : undefined,
+          disabledAt: m.disabled ? m.disabledAt : undefined,
+          disabledBy: m.disabled ? m.disabledBy : undefined,
+          disabledByRole: m.disabled ? m.disabledByRole : undefined,
+          status: m.disabled ? ('on_parade' as const) : prev.status,
+          currentDuty: m.disabled ? undefined : prev.currentDuty,
         };
       }
       return {
@@ -1621,16 +1709,20 @@ export function applyMasterRosterToDayState(state: DayState): DayState {
     }
   });
 
-  const validAirmanIds = new Set<string>();
-  nextAirmen155.forEach((a) => validAirmanIds.add(a.id));
+  const validActiveAirmanIds = new Set<string>();
+  nextAirmen155.forEach((a) => {
+    if (!a.disabled) validActiveAirmanIds.add(a.id);
+  });
   Object.values(nextUnitAirmen).forEach((list) => {
-    list.forEach((a) => validAirmanIds.add(a.id));
+    list.forEach((a) => {
+      if (!a.disabled) validActiveAirmanIds.add(a.id);
+    });
   });
 
   const nextDisposals = (state.disposals || []).filter((d) => {
     if (!d.airmanId) return true;
     if (deletedIdsSet.has(d.airmanId)) return false;
-    return validAirmanIds.has(d.airmanId);
+    return validActiveAirmanIds.has(d.airmanId);
   });
 
   return {
@@ -1743,7 +1835,7 @@ export function shouldUseNominalRollForUnit(
   if (row.sqnUnit === '155 UASU BAF') {
     return true;
   }
-  const airmenCount = getUnitAirmen(dayState, row.sqnUnit).length;
+  const airmenCount = getActiveUnitAirmen(dayState, row.sqnUnit).length;
   if (airmenCount === 0) {
     return false;
   }
@@ -1900,7 +1992,7 @@ export function carryForwardPriorUnitRows(
     // For 155 UASU BAF, keep its live Nominal Roll calculation unless it was manually edited on this date
     if (u.sqnUnit === '155 UASU BAF') return u;
 
-    const airmenCount = getUnitAirmen(state, u.sqnUnit).length;
+    const airmenCount = getActiveUnitAirmen(state, u.sqnUnit).length;
     const unitDisposalsCount = (state.disposals || []).filter(
       (d) => d.unit === u.sqnUnit
     ).length;
@@ -2092,8 +2184,12 @@ export function calculateUnitSummarizedRow(
   dayState: DayState,
   unitName: string
 ): UnitSummarizedRow {
-  const airmen = getUnitAirmen(dayState, unitName);
-  const disposals = dayState.disposals.filter((d) => d.unit === unitName);
+  const allUnitAirmen = getUnitAirmen(dayState, unitName);
+  const disabledIds = new Set(allUnitAirmen.filter((a) => a.disabled).map((a) => a.id));
+  const airmen = allUnitAirmen.filter((a) => !a.disabled);
+  const disposals = dayState.disposals.filter(
+    (d) => d.unit === unitName && (!d.airmanId || !disabledIds.has(d.airmanId))
+  );
 
   const totalStr = airmen.length;
   // Det/Tdy are those with detTdy category

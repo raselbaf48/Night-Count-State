@@ -2,8 +2,8 @@ import React, { useRef } from 'react';
 import { DayState, Airman } from '../types/nightCount';
 import {
   categorizeUnitDisposals,
+  getActiveUnitAirmen,
   getEffectiveUnitSummarizedRow,
-  getUnitAirmen,
   getUnitRemarks,
   sortAirmenBySeniority,
 } from '../utils/storage';
@@ -38,7 +38,7 @@ export const UnitStateView: React.FC<UnitStateViewProps> = ({
   const currentRemarks = summarized.remarks || getUnitRemarks(dayState, unitName);
 
   // Separate disposals: TDY, Duty On (ONLY GD/BTF/NTF/Airfield/Escort), Office, and individual sections for all others
-  const unitAirmen = getUnitAirmen(dayState, unitName);
+  const unitAirmen = getActiveUnitAirmen(dayState, unitName);
   const unitDisposals = dayState.disposals.filter((d) => d.unit === unitName);
   const { tdyDisposals, dutyDisposals, officeDisposals, separateGroups } =
     categorizeUnitDisposals(unitDisposals, unitAirmen);

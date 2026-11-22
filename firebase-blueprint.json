@@ -189,6 +189,62 @@
         "updatedAt",
         "updatedBy"
       ]
+    },
+    "MasterAuthDoc": {
+      "title": "MasterAuthDoc",
+      "description": "Salted PBKDF2 hash credentials for Master Control Center access.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "description": "Master User ID"
+        },
+        "pinSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "description": "Hex-encoded random cryptographic salt"
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "description": "Hex-encoded PBKDF2-SHA256 hash of Master PIN"
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 50,
+          "description": "ISO timestamp of last credential update"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "userId",
+        "pinSalt",
+        "pinHash",
+        "updatedAtIso",
+        "createdAt",
+        "createdBy",
+        "updatedAt",
+        "updatedBy"
+      ]
     }
   },
   "firestore": {
@@ -209,6 +265,12 @@
         "$ref": "#/entities/DateIndexDoc"
       },
       "description": "Stores the list of saved date keys in Cloud Firestore."
+    },
+    "/night_count_meta/master_auth": {
+      "schema": {
+        "$ref": "#/entities/MasterAuthDoc"
+      },
+      "description": "Stores salted PBKDF2 Master Control Center authentication credentials."
     }
   }
 }

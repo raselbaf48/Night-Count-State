@@ -14,12 +14,22 @@ import {
   FileSpreadsheet,
   Upload,
   Download,
+  Save,
+  RotateCcw,
+  ShieldAlert,
+  UserCheck,
+  CheckCircle2,
+  Lock,
 } from 'lucide-react';
-import { Airman, DayState, Rank } from '../types/nightCount';
+import { Airman, DayState, Rank, UserRole } from '../types/nightCount';
 import { DISPOSAL_OPTIONS, BAF_TRADES, BAF_FLIGHTS, BAF_RANKS_SELECT } from '../data/initialData';
 import {
   loadSavedCustomDisposals,
-  getUnitAirmen,
+  getActiveUnitAirmen,
+  getDisabledUnitAirmen,
+  getAirmanEffectiveRole,
+  isLowerRoleRemovingHigherRole,
+  canEnableDisabledAirman,
   getAllExistingBdUnitMap,
   findExistingBdConflict,
 } from '../utils/storage';
@@ -33,13 +43,21 @@ import {
 interface NominalRollViewProps {
   unitName?: string;
   dayState: DayState;
-  onUpdateAirmanDisposal: (airmanId: string, disposalVal: string) => void;
+  pendingDisposals: Record<string, string>;
+  onStageAirmanDisposal: (airmanId: string, disposalVal: string) => void;
+  onStageClearAllDisposals: (airmanIds: string[]) => void;
+  onSavePendingDisposals: () => void;
+  onDiscardPendingDisposals: () => void;
   onUpdateAirmanFull: (updatedAirman: Airman, disposalVal: string) => void;
   onAddAirman: (airman: Omit<Airman, 'id'>) => void;
   onAddAirmenBulk: (airmen: Omit<Airman, 'id'>[]) => void;
-  onDeleteAirman: (airmanId: string) => void;
+  onDeleteAirman: (
+    airmanId: string
+  ) => { outcome: 'removed' | 'disabled' | 'blocked'; message: string } | void;
+  onEnableAirman?: (unitName: string, airmanId: string) => { ok: boolean; message: string };
   onDeleteCustomDisposal: (customName: string) => void;
   onRequireAuth?: (onSuccess: () => void) => void;
+  operatorRole?: UserRole | 'GUEST' | 'MASTER';
   canEditDisposals?: boolean;
   canManageNominalRoll?: boolean;
   canDeleteAirman?: boolean;
@@ -50,6 +68,7 @@ interface NominalRollViewProps {
 interface DisposalDropdownProps {
   value: string;
   hasDisposal: boolean;
+  isDirty?: boolean;
   savedCustomDisposals: string[];
   onSelect: (val: string) => void;
   onOpenCustomModal: () => void;
@@ -60,6 +79,7 @@ interface DisposalDropdownProps {
 const DisposalDropdown: React.FC<DisposalDropdownProps> = ({
   value,
   hasDisposal,
+  isDirty = false,
   savedCustomDisposals,
   onSelect,
   onOpenCustomModal,
@@ -129,8 +149,12 @@ const DisposalDropdown: React.FC<DisposalDropdownProps> = ({
   const query = dispSearch.trim().toLowerCase();
   const filteredStandard = useMemo(
     () =>
-      DISPOSAL_OPTIONS.filter((opt) =>
-        !query ? true : opt.label.toLowerCase().includes(query)
+      DISPOSAL_OPTIONS.filter(
+        (opt) =>
+          opt.category !== 'none' &&
+          opt.value !== '-' &&
+          opt.value !== 'P' &&
+          (!query ? true : opt.label.toLowerCase().includes(query))
       ),
     [query]
   );
@@ -167,10 +191,18 @@ const DisposalDropdown: React.FC<DisposalDropdownProps> = ({
         className={`w-full flex items-center justify-between gap-2 py-1 px-2.5 rounded-lg text-xs cursor-pointer transition-all focus:outline-none ${
           hasDisposal
             ? 'bg-amber-500/10 text-amber-300 font-semibold border border-amber-500/30 hover:bg-amber-500/20'
-            : 'bg-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 border border-transparent'
-        }`}
+            : 'bg-emerald-500/5 text-emerald-300 font-semibold hover:bg-emerald-500/15 border border-emerald-500/20'
+        } ${isDirty ? 'ring-1 ring-emerald-400/80' : ''}`}
       >
-        <span className="truncate text-left">{value}</span>
+        <span className="truncate text-left flex items-center gap-1.5">
+          {isDirty && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+              title="Unsaved change"
+            />
+          )}
+          <span>{value}</span>
+        </span>
         <ChevronDown className={`w-3.5 h-3.5 shrink-0 opacity-70 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
@@ -212,6 +244,30 @@ const DisposalDropdown: React.FC<DisposalDropdownProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* Top Clear Option (Resets disposal back to P) */}
+            <div className="p-1 border-b border-slate-800 bg-[#0e192d]/60">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect('P');
+                  setIsOpen(false);
+                }}
+                className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                  value === 'P'
+                    ? 'bg-emerald-500/15 text-emerald-300 font-bold'
+                    : 'text-emerald-400 hover:bg-emerald-500/10 font-semibold'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear (Reset to P)</span>
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold">
+                  P
+                </span>
+              </button>
             </div>
 
             {/* Scrollable Options List */}
@@ -304,13 +360,19 @@ const DisposalDropdown: React.FC<DisposalDropdownProps> = ({
 export const NominalRollView: React.FC<NominalRollViewProps> = ({
   unitName = '155 UASU BAF',
   dayState,
-  onUpdateAirmanDisposal,
+  pendingDisposals,
+  onStageAirmanDisposal,
+  onStageClearAllDisposals,
+  onSavePendingDisposals,
+  onDiscardPendingDisposals,
   onUpdateAirmanFull,
   onAddAirman,
   onAddAirmenBulk,
   onDeleteAirman,
+  onEnableAirman,
   onDeleteCustomDisposal,
   onRequireAuth,
+  operatorRole = 'USER',
   canEditDisposals = true,
   canManageNominalRoll = true,
   canDeleteAirman = true,
@@ -371,8 +433,14 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
   // Custom disposal modal state
   const [customModalAirman, setCustomModalAirman] = useState<Airman | null>(null);
   const [customDisposalInput, setCustomDisposalInput] = useState('');
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
+  const [showDisabledSection, setShowDisabledSection] = useState(false);
 
-  const airmen = getUnitAirmen(dayState, unitName);
+  const airmen = getActiveUnitAirmen(dayState, unitName);
+  const disabledAirmen = getDisabledUnitAirmen(dayState, unitName);
   const disposals = dayState.disposals.filter((d) => d.unit === unitName);
 
   // Map each airman to their active disposal value
@@ -470,6 +538,8 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
   useEffect(() => {
     setSelectedFlight('All');
     setSelectedTrade('All');
+    setActionFeedback(null);
+    setShowDisabledSection(false);
   }, [unitName]);
 
   useEffect(() => {
@@ -623,7 +693,8 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
     }
 
     // Preserve the current disposal chosen from outside
-    const currDisp = airmanDisposalMap.get(editingAirman.id) || (editingAirman.currentDuty || '-');
+    const rawCurrDisp = airmanDisposalMap.get(editingAirman.id) || editingAirman.currentDuty || 'P';
+    const currDisp = rawCurrDisp === '-' ? 'P' : rawCurrDisp;
 
     const updated: Airman = {
       ...editingAirman,
@@ -702,33 +773,117 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
     setShowAddModal(false);
   };
 
+  const pendingCount = Object.keys(pendingDisposals).length;
+
+  const getEffectiveDisposalValue = (airman: Airman): string => {
+    if (Object.prototype.hasOwnProperty.call(pendingDisposals, airman.id)) {
+      const staged = pendingDisposals[airman.id];
+      return !staged || staged === '-' ? 'P' : staged;
+    }
+    const rawSaved = airmanDisposalMap.get(airman.id) || airman.currentDuty || 'P';
+    return !rawSaved || rawSaved === '-' ? 'P' : rawSaved;
+  };
+
+  const hasAnyActiveDisposal = useMemo(
+    () =>
+      filteredAirmen.some((airman) => {
+        const val = Object.prototype.hasOwnProperty.call(pendingDisposals, airman.id)
+          ? pendingDisposals[airman.id]
+          : airmanDisposalMap.get(airman.id) || airman.currentDuty || 'P';
+        return Boolean(val) && val !== 'P' && val !== '-';
+      }),
+    [airmanDisposalMap, filteredAirmen, pendingDisposals]
+  );
+
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 pb-12">
+    <div className="w-full max-w-7xl mx-auto px-3 sm:px-4 pb-4">
       {/* Nominal Roll Modern Surface */}
       <div className="bg-[#0b1424] border border-slate-800/80 rounded-2xl shadow-2xl overflow-hidden">
-        {/* Card Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/60 bg-[#0e192d]/50">
-          <div className="flex items-center gap-3">
-            <div className="p-1.5 rounded-lg bg-blue-500/10 text-blue-400">
+        {/* Card Header with Top Save, Clear & Add Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3 border-b border-slate-800/60 bg-[#0e192d]/60">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-1.5 rounded-lg bg-blue-500/10 text-blue-400 shrink-0">
               <Users className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="font-bold text-sm sm:text-base text-slate-100 tracking-wide">
+            <div className="min-w-0">
+              <h2 className="font-bold text-sm sm:text-base text-slate-100 tracking-wide truncate">
                 Nominal Roll — {unitName}
               </h2>
-              <p className="text-[11px] text-slate-400">Personnel registry & duty disposition</p>
+              <p className="text-[11px] text-slate-400 truncate">
+                {pendingCount > 0
+                  ? `${pendingCount} unsaved disposal change(s) — click Save to apply`
+                  : 'Personnel registry & duty disposition'}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-slate-400 font-medium px-2.5 py-1 rounded-full bg-slate-800/50">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-slate-400 font-medium px-2.5 py-1 rounded-full bg-slate-800/50 whitespace-nowrap">
               {filteredAirmen.length} of {airmen.length} Airmen
             </span>
+
+            {canEditDisposals && (
+              <>
+                <button
+                  type="button"
+                  disabled={!hasAnyActiveDisposal}
+                  onClick={() => onStageClearAllDisposals(filteredAirmen.map((a) => a.id))}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/40 text-amber-300 font-bold text-xs rounded-lg transition-all cursor-pointer whitespace-nowrap"
+                  title={
+                    officeHasFlights && selectedFlight !== 'All'
+                      ? `Reset disposals to P for ${selectedFlight} Flight (${filteredAirmen.length} airmen)`
+                      : !officeHasFlights && selectedTrade !== 'All'
+                        ? `Reset disposals to P for ${selectedTrade} Trade (${filteredAirmen.length} airmen)`
+                        : 'Reset disposals in the current view back to P'
+                  }
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
+
+                {pendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onDiscardPendingDisposals}
+                    className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs rounded-lg border border-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                    title="Discard unsaved disposal changes"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Discard</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={pendingCount === 0}
+                  onClick={() => {
+                    if (onRequireAuth) {
+                      onRequireAuth(onSavePendingDisposals);
+                    } else {
+                      onSavePendingDisposals();
+                    }
+                  }}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 font-extrabold text-xs rounded-lg transition-all whitespace-nowrap ${
+                    pendingCount > 0
+                      ? 'bg-[#00c853] hover:bg-[#00e05d] text-slate-950 shadow-md shadow-emerald-950/50 cursor-pointer ring-2 ring-emerald-400/50'
+                      : 'bg-slate-800/70 text-slate-400 border border-slate-700/70 cursor-not-allowed'
+                  }`}
+                  title={
+                    pendingCount > 0
+                      ? `Save ${pendingCount} pending disposal change(s)`
+                      : 'No pending disposal changes'
+                  }
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{pendingCount > 0 ? `Save (${pendingCount})` : 'Save'}</span>
+                </button>
+              </>
+            )}
 
             {canManageNominalRoll && (
               <button
                 onClick={handleOpenAddModal}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs rounded-lg transition-all cursor-pointer shadow-sm hover:shadow"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs rounded-lg transition-all cursor-pointer shadow-sm hover:shadow whitespace-nowrap"
                 title="Add New Airman to Nominal Roll"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -746,16 +901,47 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
         </div>
 
         {readOnlyScopeNote && !isGuestView && (
-          <div className="px-6 py-2.5 bg-amber-950/35 border-b border-amber-500/30 text-amber-200 text-xs font-medium flex items-center gap-2">
+          <div className="px-5 py-2 bg-amber-950/35 border-b border-amber-500/30 text-amber-200 text-xs font-medium flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
             <span>{readOnlyScopeNote}</span>
           </div>
         )}
 
+        {actionFeedback && !isGuestView && (
+          <div
+            className={`px-5 py-2.5 border-b text-xs font-medium flex items-center justify-between gap-2 ${
+              actionFeedback.type === 'warn'
+                ? 'bg-amber-950/45 border-amber-500/35 text-amber-200'
+                : actionFeedback.type === 'ok'
+                  ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
+                  : 'bg-rose-950/40 border-rose-500/35 text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {actionFeedback.type === 'warn' ? (
+                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : actionFeedback.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              )}
+              <span>{actionFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="p-0.5 rounded hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {!isCollapsed && (
           <div>
-            {/* Modern Seamless Controls Bar (No nested box) */}
-            <div className="px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 border-b border-slate-800/50 bg-[#070e1b]/40">
+            {/* Compact Seamless Controls Bar */}
+            <div className="px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2.5 border-b border-slate-800/50 bg-[#070e1b]/40">
               {/* Flight Filter Tabs (or Trade Filter Tabs when office has no Flights) */}
               {officeHasFlights ? (
                 <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto">
@@ -765,7 +951,7 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                       <button
                         key={flt}
                         onClick={() => setSelectedFlight(flt)}
-                        className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                           selectedFlight === flt
                             ? 'bg-blue-600 text-white shadow font-semibold'
                             : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
@@ -784,7 +970,7 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                       <button
                         key={trd}
                         onClick={() => setSelectedTrade(trd)}
-                        className={`px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                           selectedTrade === trd
                             ? 'bg-blue-600 text-white shadow font-semibold'
                             : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
@@ -810,30 +996,30 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
               </div>
             </div>
 
-            {/* Modern Table (No vertical box borders) */}
-            <div className="overflow-x-auto">
+            {/* Compact Table with Sticky Header & Viewport-Fitted Scroll */}
+            <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-245px)] min-h-[260px]">
               <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-800/80 bg-slate-900/30 text-slate-400 text-[11px] font-semibold tracking-wider">
-                    <th className="py-3 px-4 w-14 text-center">
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-slate-800/80 bg-[#0d1729] text-slate-400 text-[11px] font-semibold tracking-wider">
+                    <th className="py-2 px-3 w-12 text-center">
                       Ser
                     </th>
-                    <th className="py-3 px-4 w-28">
+                    <th className="py-2 px-3 w-24">
                       BD No
                     </th>
-                    <th className="py-3 px-4 w-20">
+                    <th className="py-2 px-3 w-18">
                       Rank
                     </th>
-                    <th className="py-3 px-4">
+                    <th className="py-2 px-3">
                       Name
                     </th>
-                    <th className="py-3 px-4">
+                    <th className="py-2 px-3">
                       Trade
                     </th>
-                    <th className="py-3 px-4">
+                    <th className="py-2 px-3">
                       Flight
                     </th>
-                    <th className="py-3 px-4 w-56 text-right sm:text-left">
+                    <th className="py-2 px-3 w-52 text-right sm:text-left">
                       Disposal / Duty
                     </th>
                   </tr>
@@ -842,32 +1028,36 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                   {isGuestView ? (
                     <>
                       <tr>
-                        <td colSpan={7} className="py-2.5 px-4 bg-sky-950/35 border-b border-sky-500/25 text-center text-[11px] font-semibold text-sky-300">
+                        <td colSpan={7} className="py-2 px-4 bg-sky-950/35 border-b border-sky-500/25 text-center text-[11px] font-semibold text-sky-300">
                           Guest Preview Mode — Format Only (Personnel roster &amp; BD numbers hidden)
                         </td>
                       </tr>
                       {[1, 2, 3].map((rowNum) => (
                         <tr key={`guest-nr-${rowNum}`} className="text-slate-500 italic">
-                          <td className="py-3 px-4 text-center text-xs">{rowNum}</td>
-                          <td className="py-3 px-4 text-xs">[6-Digit BD]</td>
-                          <td className="py-3 px-4 text-xs">[Rank]</td>
-                          <td className="py-3 px-4 text-xs">[Short Name]</td>
-                          <td className="py-3 px-4 text-xs">[Trade]</td>
-                          <td className="py-3 px-4 text-xs">[Flight]</td>
-                          <td className="py-3 px-4 text-xs">[Disposal / Duty]</td>
+                          <td className="py-2 px-3 text-center text-xs">{rowNum}</td>
+                          <td className="py-2 px-3 text-xs">[6-Digit BD]</td>
+                          <td className="py-2 px-3 text-xs">[Rank]</td>
+                          <td className="py-2 px-3 text-xs">[Short Name]</td>
+                          <td className="py-2 px-3 text-xs">[Trade]</td>
+                          <td className="py-2 px-3 text-xs">[Flight]</td>
+                          <td className="py-2 px-3 text-xs">[Disposal / Duty]</td>
                         </tr>
                       ))}
                     </>
                   ) : filteredAirmen.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-slate-500 italic">
+                      <td colSpan={7} className="py-10 text-center text-slate-500 italic">
                         No airmen match the selected filters
                       </td>
                     </tr>
                   ) : (
                     filteredAirmen.map((airman, index) => {
-                      const currentDispVal = airmanDisposalMap.get(airman.id) || (airman.currentDuty || '-');
-                      const hasDisposal = currentDispVal !== '-';
+                      const currentDispVal = getEffectiveDisposalValue(airman);
+                      const hasDisposal = currentDispVal !== 'P' && currentDispVal !== '-';
+                      const isDirtyRow = Object.prototype.hasOwnProperty.call(
+                        pendingDisposals,
+                        airman.id
+                      );
 
                       return (
                         <tr
@@ -875,7 +1065,7 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                           onClick={() => handleRowClick(airman)}
                           className={`hover:bg-slate-800/35 transition-colors group ${
                             canManageNominalRoll ? 'cursor-pointer' : ''
-                          }`}
+                          } ${isDirtyRow ? 'bg-emerald-500/5' : ''}`}
                           title={
                             canManageNominalRoll
                               ? 'Click row to edit personnel details'
@@ -883,22 +1073,22 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                           }
                         >
                           {/* Ser No */}
-                          <td className="py-3 px-4 text-center text-slate-500 text-xs">
+                          <td className="py-1.5 px-3 text-center text-slate-500 text-xs">
                             {index + 1}
                           </td>
 
                           {/* BD No */}
-                          <td className="py-3 px-4 text-emerald-400 font-semibold text-xs tracking-wide">
+                          <td className="py-1.5 px-3 text-emerald-400 font-semibold text-xs tracking-wide tabular-nums">
                             {airman.bdNo || '—'}
                           </td>
 
                           {/* Rank */}
-                          <td className="py-3 px-4 font-bold text-slate-200 text-xs">
+                          <td className="py-1.5 px-3 font-bold text-slate-200 text-xs">
                             {airman.rank}
                           </td>
 
                           {/* Name (Short Name) */}
-                          <td className="py-3 px-4 font-semibold text-white text-xs">
+                          <td className="py-1.5 px-3 font-semibold text-white text-xs">
                             <div className="flex items-center justify-between gap-1.5 pr-2">
                               <span>{airman.name}</span>
                               {canManageNominalRoll && (
@@ -908,26 +1098,27 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                           </td>
 
                           {/* Trade */}
-                          <td className="py-3 px-4 text-slate-400 text-xs">
+                          <td className="py-1.5 px-3 text-slate-400 text-xs">
                             {airman.trade || 'GD'}
                           </td>
 
                           {/* Flight */}
-                          <td className="py-3 px-4 text-slate-400 text-xs">
+                          <td className="py-1.5 px-3 text-slate-400 text-xs">
                             {airman.flight || 'N/A'}
                           </td>
 
-                          {/* Disposal Dropdown (Searchable + Persistent Custom Disposals with Cross button) */}
+                          {/* Disposal Dropdown (Searchable + Top Clear->P + Staged Batch Save) */}
                           <td
-                            className="py-2.5 px-4"
+                            className="py-1 px-3"
                             onClick={(e) => e.stopPropagation()}
                           >
                             {canEditDisposals ? (
                               <DisposalDropdown
                                 value={currentDispVal}
                                 hasDisposal={hasDisposal}
+                                isDirty={isDirtyRow}
                                 savedCustomDisposals={activeCustomDisposals}
-                                onSelect={(val) => onUpdateAirmanDisposal(airman.id, val)}
+                                onSelect={(val) => onStageAirmanDisposal(airman.id, val)}
                                 onOpenCustomModal={() => {
                                   setCustomModalAirman(airman);
                                   setCustomDisposalInput('');
@@ -940,7 +1131,7 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                                 className={`inline-block py-1 px-2.5 rounded-lg text-xs ${
                                   hasDisposal
                                     ? 'bg-amber-500/10 text-amber-300 font-semibold border border-amber-500/30'
-                                    : 'text-slate-400'
+                                    : 'text-emerald-300 font-semibold'
                                 }`}
                               >
                                 {currentDispVal}
@@ -954,6 +1145,95 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {!isGuestView && disabledAirmen.length > 0 && (
+              <div className="border-t border-amber-500/25 bg-[#08101d]">
+                <button
+                  type="button"
+                  onClick={() => setShowDisabledSection((prev) => !prev)}
+                  className="w-full px-5 py-2.5 flex items-center justify-between text-xs font-bold text-amber-300 hover:bg-amber-950/20 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Temporarily Disabled Personnel ({disabledAirmen.length})</span>
+                    <span className="text-[10px] font-medium text-amber-300/75 hidden sm:inline">
+                      Excluded from Night Count until re-enabled
+                    </span>
+                  </span>
+                  {showDisabledSection ? (
+                    <ChevronUp className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                </button>
+
+                {showDisabledSection && (
+                  <div className="px-4 sm:px-5 pb-3.5 pt-1 space-y-2">
+                    {disabledAirmen.map((da) => {
+                      const targetRole = getAirmanEffectiveRole(da);
+                      const canReEnable =
+                        Boolean(onEnableAirman) &&
+                        canEnableDisabledAirman(operatorRole, da) &&
+                        (canManageNominalRoll || canDeleteAirman);
+                      return (
+                        <div
+                          key={da.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#0c1628] border border-amber-500/30 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-amber-300 tabular-nums">
+                                BD/{da.bdNo || '-'}
+                              </span>
+                              <span className="font-semibold text-white">
+                                {da.rank} {da.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300 uppercase">
+                                {targetRole} · Disabled
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              {da.trade || '-'} · {da.flight || 'N/A'}
+                              {da.disabledBy ? ` · Disabled by ${da.disabledBy}` : ''}
+                            </div>
+                          </div>
+
+                          {canReEnable ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const runEnable = () => {
+                                  if (!onEnableAirman) return;
+                                  const res = onEnableAirman(unitName, da.id);
+                                  setActionFeedback({
+                                    type: res.ok ? 'ok' : 'err',
+                                    text: res.message,
+                                  });
+                                };
+                                if (onRequireAuth) {
+                                  onRequireAuth(runEnable);
+                                } else {
+                                  runEnable();
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-[11px] font-extrabold transition-colors cursor-pointer shrink-0"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Enable</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-semibold text-slate-400 shrink-0">
+                              <Lock className="w-3 h-3 text-amber-400" />
+                              <span>{targetRole}+ / Master to Enable</span>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1197,19 +1477,62 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                 </div>
               </div>
 
+              {canDeleteAirman && isLowerRoleRemovingHigherRole(operatorRole, editingAirman) && (
+                <div className="px-3 py-2 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-200 text-[11px] flex items-start gap-2">
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Removing a higher-role account ({getAirmanEffectiveRole(editingAirman)}) will{' '}
+                    <span className="font-bold text-amber-300">Temporarily Disable</span> them
+                    instead of permanently deleting. A higher role or Master Controller can re-enable
+                    them later.
+                  </span>
+                </div>
+              )}
+
               <div className="pt-4 flex items-center justify-between border-t border-slate-800">
                 {canDeleteAirman ? (
                   <button
                     type="button"
                     onClick={() => {
-                      onDeleteAirman(editingAirman.id);
+                      const res = onDeleteAirman(editingAirman.id);
                       setEditingAirman(null);
+                      if (res && res.message) {
+                        setActionFeedback({
+                          type:
+                            res.outcome === 'disabled'
+                              ? 'warn'
+                              : res.outcome === 'removed'
+                                ? 'ok'
+                                : 'err',
+                          text: res.message,
+                        });
+                        if (res.outcome === 'disabled') {
+                          setShowDisabledSection(true);
+                        }
+                      }
                     }}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 text-rose-400 hover:text-white bg-rose-950/40 hover:bg-rose-900/80 rounded border border-rose-800/80 transition-colors cursor-pointer font-medium"
-                    title="Delete this airman permanently"
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded border transition-colors cursor-pointer font-medium ${
+                      isLowerRoleRemovingHigherRole(operatorRole, editingAirman)
+                        ? 'text-amber-300 hover:text-white bg-amber-950/45 hover:bg-amber-800/80 border-amber-700/80'
+                        : 'text-rose-400 hover:text-white bg-rose-950/40 hover:bg-rose-900/80 border-rose-800/80'
+                    }`}
+                    title={
+                      isLowerRoleRemovingHigherRole(operatorRole, editingAirman)
+                        ? 'Temporarily disable this higher-role account'
+                        : 'Remove from Nominal Roll & User Management'
+                    }
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Airman</span>
+                    {isLowerRoleRemovingHigherRole(operatorRole, editingAirman) ? (
+                      <>
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        <span>Temporary Disable</span>
+                      </>
+                    ) : (
+                      <>
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Airman</span>
+                      </>
+                    )}
                   </button>
                 ) : (
                   <span className="text-[11px] text-slate-500">
@@ -1716,7 +2039,7 @@ export const NominalRollView: React.FC<NominalRollViewProps> = ({
                 e.preventDefault();
                 const trimmed = customDisposalInput.trim();
                 if (!trimmed || !customModalAirman) return;
-                onUpdateAirmanDisposal(customModalAirman.id, trimmed);
+                onStageAirmanDisposal(customModalAirman.id, trimmed);
                 setCustomModalAirman(null);
                 setCustomDisposalInput('');
               }}

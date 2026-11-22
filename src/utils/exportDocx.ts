@@ -541,7 +541,8 @@ export async function exportReportToDocx(params: ExportDocxParams): Promise<void
             }),
           ]
         : unitAirmen.map((a, idx) => {
-            const disp = unitDisposalMap.get(a.id) || a.currentDuty || '-';
+            const rawDisp = unitDisposalMap.get(a.id) || a.currentDuty || 'P';
+            const disp = rawDisp === '-' ? 'P' : rawDisp;
             return new TableRow({
               children: [
                 makeCell(String(idx + 1), { widthTwips: colWidths[0] }),
@@ -554,7 +555,7 @@ export async function exportReportToDocx(params: ExportDocxParams): Promise<void
                 }),
                 makeCell(a.trade || '-', { widthTwips: colWidths[4] }),
                 makeCell(a.flight || '-', { widthTwips: colWidths[5] }),
-                makeCell(disp, { bold: disp !== '-', widthTwips: colWidths[6] }),
+                makeCell(disp, { bold: disp !== 'P', widthTwips: colWidths[6] }),
               ],
             });
           })),

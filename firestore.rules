@@ -195,6 +195,45 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidMasterAuth(data) {
+      return data.keys().hasAll([
+          'userId',
+          'pinSalt',
+          'pinHash',
+          'updatedAtIso',
+          'createdAt',
+          'createdBy',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'pinSalt',
+          'pinHash',
+          'updatedAtIso',
+          'createdAt',
+          'createdBy',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.userId is string &&
+        data.userId.size() >= 3 &&
+        data.userId.size() <= 40 &&
+        data.pinSalt is string &&
+        data.pinSalt.size() >= 16 &&
+        data.pinSalt.size() <= 64 &&
+        data.pinHash is string &&
+        data.pinHash.size() == 64 &&
+        data.updatedAtIso is string &&
+        data.updatedAtIso.size() <= 50 &&
+        data.createdBy is string &&
+        data.createdBy.size() >= 1 &&
+        data.createdBy.size() <= 128 &&
+        data.updatedBy is string &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
     // Boot connection check
     match /night_count_meta/connection_test {
       allow get: if true;
@@ -274,6 +313,29 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'dates',
+          'updatedAt',
+          'updatedBy'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    // Master Control Center credentials (PBKDF2 hashed PIN, signed-in access only)
+    match /night_count_meta/master_auth {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidMasterAuth(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().createdBy == request.auth.uid;
+      allow update: if isSignedIn() &&
+        isValidMasterAuth(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'userId',
+          'pinSalt',
+          'pinHash',
+          'updatedAtIso',
           'updatedAt',
           'updatedBy'
         ]);
