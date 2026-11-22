@@ -49,13 +49,13 @@
     <script>
       (function () {
         function showBootRecovery() {
+          if (window.__APP_MOUNTED) return;
           var fallbackEl = document.getElementById('boot-fallback');
           if (fallbackEl) fallbackEl.style.display = 'flex';
         }
-        window.addEventListener('error', function () {
-          if (document.getElementById('boot-fallback')) showBootRecovery();
-        });
-        window.addEventListener('unhandledrejection', function () {
+        window.addEventListener('error', function (e) {
+          if (window.__APP_MOUNTED) return;
+          if (e && e.target && e.target !== window) return;
           if (document.getElementById('boot-fallback')) showBootRecovery();
         });
       })();

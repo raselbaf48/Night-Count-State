@@ -63,6 +63,11 @@ if (import.meta.env.DEV) {
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
+  (window as unknown as { __APP_MOUNTED?: boolean }).__APP_MOUNTED = true;
+  const bootFallback = document.getElementById('boot-fallback');
+  if (bootFallback) {
+    bootFallback.remove();
+  }
   createRoot(rootEl).render(
     <ErrorBoundary>
       <App />

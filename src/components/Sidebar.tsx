@@ -363,6 +363,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
+        {isMasterSession && (
+          <button
+            type="button"
+            onClick={() => handleNavClick(onOpenMasterControlCenter)}
+            title="Master Control Center"
+            className={`w-full flex items-center gap-2.5 rounded-xl text-xs font-semibold transition-all duration-200 cursor-pointer border ${
+              compact ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+            } sidebar-box-btn bg-gradient-to-r from-[#0b4430] via-[#083827] to-[#062b1e] hover:from-[#105c41] hover:via-[#0b4430] hover:to-[#083626] border-amber-400/40 hover:border-amber-400/70 text-amber-200 hover:text-white shadow-sm`}
+          >
+            <Shield className="w-4 h-4 shrink-0 text-amber-400" />
+            {!compact && <span>Master Control</span>}
+          </button>
+        )}
+
         {canAccessSettings && (
           <button
             type="button"

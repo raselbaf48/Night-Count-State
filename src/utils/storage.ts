@@ -896,10 +896,11 @@ export function sanitizeRecentUserIds(ids: unknown): string[] {
   const seen = new Set<string>();
   for (const item of ids) {
     if (typeof item !== 'string') continue;
-    const digits = item.replace(/\D/g, '').slice(0, 6);
-    if (/^\d{6}$/.test(digits) && !seen.has(digits)) {
-      seen.add(digits);
-      unique.push(digits);
+    const clean = item.trim().replace(/\s/g, '').slice(0, 40);
+    const key = clean.toLowerCase();
+    if (clean.length >= 3 && !seen.has(key)) {
+      seen.add(key);
+      unique.push(clean);
       if (unique.length >= 3) break;
     }
   }
@@ -929,15 +930,15 @@ export function saveRecentUserIdsList(ids: string[]): string[] {
 }
 
 export function recordRecentUserId(bdNo: string): string[] {
-  const clean = bdNo.replace(/\D/g, '').slice(0, 6);
-  if (!/^\d{6}$/.test(clean)) return loadRecentUserIds();
-  const existing = loadRecentUserIds().filter((id) => id !== clean);
+  const clean = bdNo.trim().replace(/\s/g, '').slice(0, 40);
+  if (clean.length < 3) return loadRecentUserIds();
+  const existing = loadRecentUserIds().filter((id) => id.toLowerCase() !== clean.toLowerCase());
   return saveRecentUserIdsList([clean, ...existing]);
 }
 
 export function removeRecentUserId(bdNo: string): string[] {
-  const clean = bdNo.trim();
-  const next = loadRecentUserIds().filter((id) => id !== clean);
+  const clean = bdNo.trim().toLowerCase();
+  const next = loadRecentUserIds().filter((id) => id.toLowerCase() !== clean);
   return saveRecentUserIdsList(next);
 }
 

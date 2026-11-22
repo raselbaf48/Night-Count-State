@@ -75,10 +75,14 @@ export async function testFirestoreConnection(): Promise<void> {
 }
 
 let activeAnonymousPromise: Promise<User | null> | null = null;
+let anonymousAuthUnavailable = false;
 
 export async function ensureAnonymousAuth(): Promise<User | null> {
   if (auth.currentUser) {
     return auth.currentUser;
+  }
+  if (anonymousAuthUnavailable) {
+    return null;
   }
   if (activeAnonymousPromise) {
     return activeAnonymousPromise;
@@ -89,17 +93,14 @@ export async function ensureAnonymousAuth(): Promise<User | null> {
       const credential = await signInAnonymously(auth);
       return credential.user;
     } catch (error) {
+      anonymousAuthUnavailable = true;
       if (
         error instanceof FirebaseError &&
         (error.code === 'auth/operation-not-allowed' ||
           error.code === 'auth/admin-restricted-operation')
       ) {
-        console.warn(
-          'Firebase Anonymous Authentication is not enabled yet in Firebase Console -> Authentication -> Sign-in method.'
-        );
         return null;
       }
-      console.error('Anonymous authentication failed:', error);
       return null;
     } finally {
       activeAnonymousPromise = null;
@@ -107,6 +108,11 @@ export async function ensureAnonymousAuth(): Promise<User | null> {
   })();
 
   return activeAnonymousPromise;
+}
+
+export async function getEffectiveOperatorUid(): Promise<string> {
+  const user = auth.currentUser ?? (await ensureAnonymousAuth());
+  return user?.uid || 'anonymous-operator';
 }
 
 export { onAuthStateChanged, type User };

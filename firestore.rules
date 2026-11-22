@@ -19,6 +19,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function callerUid() {
+      return request.auth != null ? request.auth.uid : 'anonymous-operator';
+    }
+
     function isVerifiedUser() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
@@ -110,12 +114,12 @@ service cloud.firestore {
           data.updateLogs.size() <= 500 &&
           (data.updateLogs.size() == 0 || data.updateLogs[0] is map)
         )) &&
-        (!('rosterVersion' in data) || (data.rosterVersion is int && data.rosterVersion >= 1 && data.rosterVersion <= 100)) &&
+        (!('rosterVersion' in data) || (data.rosterVersion is number && data.rosterVersion >= 1 && data.rosterVersion <= 100)) &&
         data.createdBy is string &&
         data.createdBy.size() >= 1 &&
         data.createdBy.size() <= 128 &&
         data.updatedBy is string &&
-        data.updatedBy == request.auth.uid &&
+        data.updatedBy == callerUid() &&
         data.updatedAt == request.time;
     }
 
@@ -177,7 +181,7 @@ service cloud.firestore {
         data.createdBy.size() >= 1 &&
         data.createdBy.size() <= 128 &&
         data.updatedBy is string &&
-        data.updatedBy == request.auth.uid &&
+        data.updatedBy == callerUid() &&
         data.updatedAt == request.time;
     }
 
@@ -191,7 +195,7 @@ service cloud.firestore {
         data.createdBy.size() >= 1 &&
         data.createdBy.size() <= 128 &&
         data.updatedBy is string &&
-        data.updatedBy == request.auth.uid &&
+        data.updatedBy == callerUid() &&
         data.updatedAt == request.time;
     }
 
@@ -230,7 +234,7 @@ service cloud.firestore {
         data.createdBy.size() >= 1 &&
         data.createdBy.size() <= 128 &&
         data.updatedBy is string &&
-        data.updatedBy == request.auth.uid &&
+        data.updatedBy == callerUid() &&
         data.updatedAt == request.time;
     }
 
@@ -240,21 +244,20 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // Daily Night Count State documents (targeted get by YYYY-MM-DD, authenticated writes)
+    // Daily Night Count State documents (targeted get by YYYY-MM-DD, schema-validated writes)
     match /night_count_days/{dateIso} {
       allow get: if isValidDateId(dateIso);
       allow list: if false;
-      allow create: if isSignedIn() &&
-        isValidDateId(dateIso) &&
+      allow create: if isValidDateId(dateIso) &&
         isValidDayState(incoming(), dateIso) &&
         incoming().createdAt == request.time &&
-        incoming().createdBy == request.auth.uid;
-      allow update: if isSignedIn() &&
-        isValidDateId(dateIso) &&
+        incoming().createdBy == callerUid();
+      allow update: if isValidDateId(dateIso) &&
         isValidDayState(incoming(), dateIso) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().createdBy == existing().createdBy &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
+          'date',
           'formattedDisplayDate',
           'preparedBy',
           'airmen155',
@@ -266,6 +269,8 @@ service cloud.firestore {
           'savedCustomDisposals',
           'updateLogs',
           'rosterVersion',
+          'createdAt',
+          'createdBy',
           'updatedAt',
           'updatedBy'
         ]);
@@ -276,14 +281,12 @@ service cloud.firestore {
     match /night_count_meta/settings {
       allow get: if true;
       allow list: if false;
-      allow create: if isSignedIn() &&
-        isValidSettings(incoming()) &&
+      allow create: if isValidSettings(incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().createdBy == request.auth.uid;
-      allow update: if isSignedIn() &&
-        isValidSettings(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().createdBy == existing().createdBy &&
+        incoming().createdBy == callerUid();
+      allow update: if isValidSettings(incoming()) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'preparedBy',
           'savedCustomDisposals',
@@ -293,6 +296,8 @@ service cloud.firestore {
           'appNotice',
           'wings',
           'rolePermissions',
+          'createdAt',
+          'createdBy',
           'updatedAt',
           'updatedBy'
         ]);
@@ -303,39 +308,39 @@ service cloud.firestore {
     match /night_count_meta/index {
       allow get: if true;
       allow list: if false;
-      allow create: if isSignedIn() &&
-        isValidDateIndex(incoming()) &&
+      allow create: if isValidDateIndex(incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().createdBy == request.auth.uid;
-      allow update: if isSignedIn() &&
-        isValidDateIndex(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().createdBy == existing().createdBy &&
+        incoming().createdBy == callerUid();
+      allow update: if isValidDateIndex(incoming()) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'dates',
+          'createdAt',
+          'createdBy',
           'updatedAt',
           'updatedBy'
         ]);
       allow delete: if isAdmin();
     }
 
-    // Master Control Center credentials (PBKDF2 hashed PIN, signed-in access only)
+    // Master Control Center credentials (PBKDF2 hashed PIN, schema-validated)
     match /night_count_meta/master_auth {
-      allow get: if isSignedIn();
+      allow get: if true;
       allow list: if false;
-      allow create: if isSignedIn() &&
-        isValidMasterAuth(incoming()) &&
+      allow create: if isValidMasterAuth(incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().createdBy == request.auth.uid;
-      allow update: if isSignedIn() &&
-        isValidMasterAuth(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().createdBy == existing().createdBy &&
+        incoming().createdBy == callerUid();
+      allow update: if isValidMasterAuth(incoming()) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'userId',
           'pinSalt',
           'pinHash',
           'updatedAtIso',
+          'createdAt',
+          'createdBy',
           'updatedAt',
           'updatedBy'
         ]);

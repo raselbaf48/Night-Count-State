@@ -28,7 +28,7 @@ import {
   findRegisteredUnitConflict,
   getAllConfiguredUnits,
 } from '../utils/storage';
-import { verifyMasterCredentials } from '../utils/masterAuth';
+import { createMasterAuthConfig, verifyMasterCredentials } from '../utils/masterAuth';
 
 export interface SignUpPayload {
   unit: string;
@@ -54,6 +54,9 @@ interface LoginPortalViewProps {
   onOpenMasterControlCenter: () => void;
   onMasterLogin: (masterUserId: string) => void;
   onRefreshMasterAuth?: () => Promise<MasterAuthConfig | null>;
+  onSaveMasterAuth?: (
+    config: MasterAuthConfig
+  ) => Promise<{ synced: boolean; permissionPending?: boolean }>;
 }
 
 export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
@@ -68,6 +71,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   onOpenMasterControlCenter,
   onMasterLogin,
   onRefreshMasterAuth,
+  onSaveMasterAuth,
 }) => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [userId, setUserId] = useState<string>('');
@@ -188,18 +192,24 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     [dayState, userId]
   );
 
-  const shouldShowPinBox = isMasterIdMatch || activePinDetails.requiresPin;
+  // Show PIN box if it matches configured Master User ID, requires Admin/Owner PIN,
+  // or is a custom/non-Nominal-Roll Master User ID (3+ chars)
+  const isCustomMasterCandidate =
+    userId.trim().length >= 3 && !activePinDetails.matchedOperator;
+  const shouldShowPinBox =
+    isMasterIdMatch || activePinDetails.requiresPin || isCustomMasterCandidate;
+  const shouldAutoFocusPin = isMasterIdMatch || activePinDetails.requiresPin;
 
-  // Automatically focus the PIN input box when a privileged User ID or Master ID is entered
+  // Automatically focus the PIN input box once an exact privileged BD No or configured Master ID is entered
   useEffect(() => {
-    if (mode === 'login' && shouldShowPinBox) {
+    if (mode === 'login' && shouldAutoFocusPin) {
       setShowRecentMenu(false);
       const timer = window.setTimeout(() => {
         pinInputRef.current?.focus();
       }, 30);
       return () => window.clearTimeout(timer);
     }
-  }, [mode, shouldShowPinBox, userId]);
+  }, [mode, shouldAutoFocusPin]);
 
   const handleUserIdChange = (raw: string) => {
     const nextVal = raw.replace(/\s/g, '').slice(0, 40);
@@ -215,27 +225,45 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     const cleanPin = rawPin.replace(/\s/g, '').slice(0, 24);
     setLoginPin(cleanPin);
     setError(null);
-    if (isMasterIdMatch && masterAuthConfig && cleanPin.length >= 4) {
+
+    const checkOperatorAutoLogin = () => {
+      if (
+        activePinDetails.requiresPin &&
+        activePinDetails.matchedAirman &&
+        activePinDetails.matchedOperator &&
+        (!activePinDetails.isDisabled || activePinDetails.role === 'OWNER') &&
+        cleanPin &&
+        cleanPin === activePinDetails.expectedPin
+      ) {
+        onLogin(activePinDetails.matchedOperator);
+      }
+    };
+
+    if ((isMasterIdMatch || isCustomMasterCandidate) && cleanPin.length >= 4) {
       const seq = ++pinCheckSeqRef.current;
-      const attemptId = userId;
-      void verifyMasterCredentials(masterAuthConfig, attemptId, cleanPin).then((ok) => {
-        if (ok && seq === pinCheckSeqRef.current && !masterLoginFiredRef.current) {
-          masterLoginFiredRef.current = true;
-          onMasterLogin(masterAuthConfig.userId);
+      const attemptId = userId.trim();
+      const verifyAgainst = async () => {
+        let cfg = masterAuthConfig;
+        if (!cfg && onRefreshMasterAuth) {
+          cfg = await onRefreshMasterAuth();
         }
-      });
+        if (cfg && attemptId.toLowerCase() === cfg.userId.trim().toLowerCase()) {
+          const ok = await verifyMasterCredentials(cfg, attemptId, cleanPin);
+          if (ok && seq === pinCheckSeqRef.current && !masterLoginFiredRef.current) {
+            masterLoginFiredRef.current = true;
+            onMasterLogin(cfg.userId);
+            return;
+          }
+        }
+        if (seq === pinCheckSeqRef.current) {
+          checkOperatorAutoLogin();
+        }
+      };
+      void verifyAgainst();
       return;
     }
-    if (
-      activePinDetails.requiresPin &&
-      activePinDetails.matchedAirman &&
-      activePinDetails.matchedOperator &&
-      (!activePinDetails.isDisabled || activePinDetails.role === 'OWNER') &&
-      cleanPin &&
-      cleanPin === activePinDetails.expectedPin
-    ) {
-      onLogin(activePinDetails.matchedOperator);
-    }
+
+    checkOperatorAutoLogin();
   };
 
   const loginWithId = async (rawId: string, providedPin?: string) => {
@@ -246,16 +274,25 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
       return;
     }
 
+    const candidatePin = (providedPin !== undefined ? providedPin : loginPin).trim();
+    const details = getAccountPinDetails(cleanId);
+
     let activeMasterConfig = masterAuthConfig;
-    if (!activeMasterConfig && onRefreshMasterAuth) {
-      activeMasterConfig = await onRefreshMasterAuth();
+    if (
+      onRefreshMasterAuth &&
+      (!activeMasterConfig ||
+        cleanId.toLowerCase() !== activeMasterConfig.userId.trim().toLowerCase())
+    ) {
+      const refreshed = await onRefreshMasterAuth();
+      if (refreshed) {
+        activeMasterConfig = refreshed;
+      }
     }
 
     if (
       activeMasterConfig &&
       cleanId.toLowerCase() === activeMasterConfig.userId.trim().toLowerCase()
     ) {
-      const candidatePin = (providedPin !== undefined ? providedPin : loginPin).trim();
       if (!candidatePin) {
         setShowRecentMenu(false);
         setError('Enter your Master PIN to continue.');
@@ -263,35 +300,55 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
         return;
       }
       const ok = await verifyMasterCredentials(activeMasterConfig, cleanId, candidatePin);
-      if (!ok) {
-        setError('Invalid Master PIN. Please enter the correct PIN.');
+      if (ok) {
+        if (!masterLoginFiredRef.current) {
+          masterLoginFiredRef.current = true;
+          onMasterLogin(activeMasterConfig.userId);
+        }
+        return;
+      }
+      // If this ID is also a 6-digit Nominal Roll operator and matches their normal Admin/Owner PIN, allow normal operator login
+      if (
+        details.matchedAirman &&
+        details.matchedOperator &&
+        (!details.isDisabled || details.role === 'OWNER') &&
+        candidatePin === details.expectedPin
+      ) {
+        onLogin(details.matchedOperator);
+        return;
+      }
+      setError('Invalid Master PIN. Please enter the correct PIN.');
+      window.setTimeout(() => pinInputRef.current?.focus(), 20);
+      return;
+    }
+
+    // If Master credentials have never been configured yet and the user enters a custom Master User ID + PIN on the portal
+    if (!activeMasterConfig && !details.matchedOperator && cleanId.length >= 3) {
+      if (!candidatePin || candidatePin.length < 4) {
+        setShowRecentMenu(false);
+        setError('Enter your Master PIN (at least 4 characters) to log in.');
         window.setTimeout(() => pinInputRef.current?.focus(), 20);
         return;
       }
-      if (!masterLoginFiredRef.current) {
-        masterLoginFiredRef.current = true;
-        onMasterLogin(activeMasterConfig.userId);
+      if (onSaveMasterAuth) {
+        const config = await createMasterAuthConfig(cleanId, candidatePin);
+        await onSaveMasterAuth(config);
+        if (!masterLoginFiredRef.current) {
+          masterLoginFiredRef.current = true;
+          onMasterLogin(config.userId);
+        }
+        return;
       }
-      return;
     }
 
     if (!/^\d{6}$/.test(cleanId)) {
-      if (!activeMasterConfig) {
-        setError(
-          'Master User ID is not configured or synced on this browser yet. Tap the logo 5 times to set up Master Control Center, or enter a 6-digit BD No.'
-        );
-      } else {
-        setError(
-          'User ID not recognized. Enter a 6-digit BD No or your configured Master User ID.'
-        );
-      }
+      setError('Invalid Master User ID or PIN. Check your Master User ID or enter a 6-digit BD No.');
       return;
     }
 
-    const details = getAccountPinDetails(cleanId);
     if (!details.matchedAirman || !details.matchedOperator) {
       setError(
-        'User ID (BD No) not found in Nominal Roll. Please Register or use Guest Login.'
+        'User ID (BD No) not found in Nominal Roll. Please check your Master User ID, Register, or use Guest Login.'
       );
       return;
     }
@@ -304,7 +361,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     }
 
     if (details.requiresPin) {
-      const candidatePin = (providedPin !== undefined ? providedPin : loginPin).trim();
       if (!candidatePin) {
         setShowRecentMenu(false);
         setError(`Enter your ${details.role.replace('_', ' ')} Login PIN to continue.`);
@@ -340,7 +396,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
         id.trim().toLowerCase() === masterAuthConfig.userId.trim().toLowerCase()
     );
     const details = getAccountPinDetails(id);
-    if (isMaster || details.requiresPin) {
+    if (isMaster || details.requiresPin || !details.matchedOperator) {
       window.setTimeout(() => pinInputRef.current?.focus(), 30);
       return;
     }
@@ -657,7 +713,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
               )}
 
               {/* Master / Super Admin / Admin Login PIN Box — automatically shown when an elevated or Master User ID is entered */}
-              {shouldShowPinBox && (isMasterIdMatch || activePinDetails.matchedOperator) && (
+              {shouldShowPinBox && (
                 <div className="space-y-2 pt-0.5 animate-in fade-in duration-150">
                   <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px]">
                     <div className="flex items-center gap-1.5 text-emerald-300 font-semibold truncate">
@@ -665,11 +721,15 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                       <span className="truncate">
                         {isMasterIdMatch
                           ? `Master Controller (${masterAuthConfig?.userId})`
-                          : `${activePinDetails.matchedOperator?.rank} ${activePinDetails.matchedOperator?.name}`}
+                          : activePinDetails.matchedOperator
+                            ? `${activePinDetails.matchedOperator.rank} ${activePinDetails.matchedOperator.name}`
+                            : `Master Control Access (${userId.trim()})`}
                       </span>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider shrink-0">
-                      {isMasterIdMatch ? 'MASTER' : activePinDetails.role}
+                      {isMasterIdMatch || !activePinDetails.matchedOperator
+                        ? 'MASTER'
+                        : activePinDetails.role}
                     </span>
                   </div>
 
@@ -684,13 +744,17 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           : 'top-[calc(50%+2px)] -translate-y-1/2 text-xs text-slate-400'
                       }`}
                     >
-                      {isMasterIdMatch ? 'MASTER CONTROL PIN' : 'SUPER ADMIN / ADMIN LOGIN PIN'}
+                      {isMasterIdMatch || !activePinDetails.matchedOperator
+                        ? 'MASTER CONTROL PIN'
+                        : 'SUPER ADMIN / ADMIN LOGIN PIN'}
                     </label>
                     <input
                       ref={pinInputRef}
                       id="portal-login-pin"
                       type={showPinText ? 'text' : 'password'}
-                      inputMode={isMasterIdMatch ? 'text' : 'numeric'}
+                      inputMode={
+                        isMasterIdMatch || !activePinDetails.matchedOperator ? 'text' : 'numeric'
+                      }
                       maxLength={24}
                       value={loginPin}
                       onFocus={() => setIsPinFocused(true)}
@@ -718,11 +782,13 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
 
                   <div className="text-[10px] text-slate-400 px-1 flex items-center justify-between">
                     <span>PIN match করলে সাথে সাথে Auto Login হবে</span>
-                    {!isMasterIdMatch && !activePinDetails.hasCustomPin && (
-                      <span className="text-amber-300/90 font-semibold tabular-nums">
-                        Default PIN: 1124
-                      </span>
-                    )}
+                    {!isMasterIdMatch &&
+                      activePinDetails.matchedOperator &&
+                      !activePinDetails.hasCustomPin && (
+                        <span className="text-amber-300/90 font-semibold tabular-nums">
+                          Default PIN: 1124
+                        </span>
+                      )}
                   </div>
                 </div>
               )}

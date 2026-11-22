@@ -258,11 +258,6 @@ export default function App() {
     const hasDirtySettings = dirtySettingsRef.current !== null;
     if (!hasDirtyDays && !hasDirtySettings) return;
 
-    const currentUser = auth.currentUser ?? (await ensureAnonymousAuth());
-    if (!currentUser) {
-      return;
-    }
-
     isFlushingRef.current = true;
     try {
       const daysToUpload = Array.from(dirtyDaysRef.current.entries());
@@ -2492,8 +2487,10 @@ export default function App() {
       saveMasterSession(true);
       clearGuestSession();
       saveVerifiedOperator(masterProfile);
+      setRecentUserIds(recordRecentUserId(cleanId));
       setIsGuestSession(false);
       setIsMasterSession(true);
+      setIsMasterUnlocked(true);
       verifiedOperatorRef.current = masterProfile;
       setVerifiedOperator(masterProfile);
       setIsOperatorAuthOpen(false);
@@ -2562,13 +2559,14 @@ export default function App() {
   const masterControlCenterModal = (
     <MasterControlCenterModal
       isOpen={isMasterControlOpen}
-      isUnlocked={isMasterUnlocked}
+      isUnlocked={isMasterUnlocked || isMasterSession}
       isMasterSession={isMasterSession}
       masterAuthConfig={masterAuthConfig}
       masterCloudSyncStatus={masterCloudSyncStatus}
       onUnlockChange={setIsMasterUnlocked}
       onClose={() => setIsMasterControlOpen(false)}
       onSaveMasterAuth={handleSaveMasterAuth}
+      onRefreshMasterAuth={refreshMasterAuthFromCloud}
       onActivateMasterAccess={handleActivateMasterAccess}
       onDeactivateMasterAccess={handleDeactivateMasterAccess}
       onImpersonateUser={handleImpersonateUser}
@@ -2629,6 +2627,7 @@ export default function App() {
           onOpenMasterControlCenter={() => setIsMasterControlOpen(true)}
           onMasterLogin={handleActivateMasterAccess}
           onRefreshMasterAuth={refreshMasterAuthFromCloud}
+          onSaveMasterAuth={handleSaveMasterAuth}
         />
         {masterControlCenterModal}
         <OfflineIndicator />

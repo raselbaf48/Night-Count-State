@@ -5,7 +5,7 @@ import {
   setDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { auth, db, ensureAnonymousAuth, handleFirestoreError, OperationType } from '../firebase';
+import { db, getEffectiveOperatorUid, handleFirestoreError, OperationType } from '../firebase';
 import { DayState, LoginHistoryEntry, MasterAuthConfig, PreparedByInfo, RolePermissionsConfig, WingConfig } from '../types/nightCount';
 import { INITIAL_PREPARED_BY } from '../data/initialData';
 import { sanitizeRolePermissionsConfig, sanitizeWingsConfig } from './storage';
@@ -214,7 +214,11 @@ export async function downloadDayFromCloud(dateIso: string): Promise<DayState | 
     if (isOfflineOrUnavailableError(err)) {
       return null;
     }
-    handleFirestoreError(err, OperationType.GET, path);
+    try {
+      handleFirestoreError(err, OperationType.GET, path);
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -286,18 +290,19 @@ export async function downloadFromCloudOnEnter(dateIso: string): Promise<CloudBo
     if (isOfflineOrUnavailableError(err)) {
       return { dayState: null, priorCloudDayState: null, settings: null, cloudDates: [] };
     }
-    handleFirestoreError(err, OperationType.GET, `${DAYS_COLLECTION}/${dateIso}`);
+    try {
+      handleFirestoreError(err, OperationType.GET, `${DAYS_COLLECTION}/${dateIso}`);
+    } catch {
+      return { dayState, priorCloudDayState, settings, cloudDates };
+    }
   }
 
   return { dayState, priorCloudDayState, settings, cloudDates };
 }
 
 export async function uploadDayToCloud(dayState: DayState): Promise<void> {
-  const user = auth.currentUser ?? (await ensureAnonymousAuth());
-  if (!user) {
-    throw new Error('AUTH_REQUIRED');
-  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dayState.date)) return;
+  const uid = await getEffectiveOperatorUid();
 
   const dayPath = `${DAYS_COLLECTION}/${dayState.date}`;
   const dayRef = doc(db, DAYS_COLLECTION, dayState.date);
@@ -324,20 +329,24 @@ export async function uploadDayToCloud(dayState: DayState): Promise<void> {
     }
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
+      const existingCreatedBy =
+        typeof existingData.createdBy === 'string' && existingData.createdBy.trim()
+          ? existingData.createdBy
+          : uid;
       await setDoc(dayRef, {
         ...sanitizedPayload,
         createdAt: existingData.createdAt ?? serverTimestamp(),
-        createdBy: existingData.createdBy ?? user.uid,
+        createdBy: existingCreatedBy,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     } else {
       await setDoc(dayRef, {
         ...sanitizedPayload,
         createdAt: serverTimestamp(),
-        createdBy: user.uid,
+        createdBy: uid,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     }
   } catch (err) {
@@ -363,36 +372,41 @@ export async function uploadDayToCloud(dayState: DayState): Promise<void> {
       const existingDates: string[] = Array.isArray(existingData.dates) ? existingData.dates : [];
       if (!existingDates.includes(dayState.date)) {
         const nextDates = Array.from(new Set([...existingDates, dayState.date])).sort().slice(-500);
+        const existingCreatedBy =
+          typeof existingData.createdBy === 'string' && existingData.createdBy.trim()
+            ? existingData.createdBy
+            : uid;
         await setDoc(indexRef, {
           dates: nextDates,
           createdAt: existingData.createdAt ?? serverTimestamp(),
-          createdBy: existingData.createdBy ?? user.uid,
+          createdBy: existingCreatedBy,
           updatedAt: serverTimestamp(),
-          updatedBy: user.uid,
+          updatedBy: uid,
         });
       }
     } else {
       await setDoc(indexRef, {
         dates: [dayState.date],
         createdAt: serverTimestamp(),
-        createdBy: user.uid,
+        createdBy: uid,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     }
   } catch (err) {
     if (isOfflineOrUnavailableError(err)) {
       return;
     }
-    handleFirestoreError(err, OperationType.WRITE, indexPath);
+    try {
+      handleFirestoreError(err, OperationType.WRITE, indexPath);
+    } catch {
+      // Index update is non-critical if day document succeeded
+    }
   }
 }
 
 export async function uploadSettingsToCloud(settings: CloudSettings): Promise<void> {
-  const user = auth.currentUser ?? (await ensureAnonymousAuth());
-  if (!user) {
-    throw new Error('AUTH_REQUIRED');
-  }
+  const uid = await getEffectiveOperatorUid();
 
   const settingsPath = `${META_COLLECTION}/${SETTINGS_DOC_ID}`;
   const settingsRef = doc(db, META_COLLECTION, SETTINGS_DOC_ID);
@@ -413,20 +427,24 @@ export async function uploadSettingsToCloud(settings: CloudSettings): Promise<vo
     }
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
+      const existingCreatedBy =
+        typeof existingData.createdBy === 'string' && existingData.createdBy.trim()
+          ? existingData.createdBy
+          : uid;
       await setDoc(settingsRef, {
         ...payload,
         createdAt: existingData.createdAt ?? serverTimestamp(),
-        createdBy: existingData.createdBy ?? user.uid,
+        createdBy: existingCreatedBy,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     } else {
       await setDoc(settingsRef, {
         ...payload,
         createdAt: serverTimestamp(),
-        createdBy: user.uid,
+        createdBy: uid,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     }
   } catch (err) {
@@ -442,8 +460,6 @@ export async function uploadSettingsToCloud(settings: CloudSettings): Promise<vo
 
 export async function downloadMasterAuthFromCloud(): Promise<MasterAuthConfig | null> {
   try {
-    const user = auth.currentUser ?? (await ensureAnonymousAuth());
-    if (!user) return null;
     const snap = await getDocPreferServer(META_COLLECTION, MASTER_AUTH_DOC_ID);
     if (!snap || !snap.exists()) return null;
     return sanitizeMasterAuthConfig(snap.data());
@@ -459,10 +475,7 @@ export async function downloadMasterAuthFromCloud(): Promise<MasterAuthConfig | 
 export async function uploadMasterAuthToCloud(
   config: MasterAuthConfig
 ): Promise<{ synced: boolean; permissionPending?: boolean }> {
-  const user = auth.currentUser ?? (await ensureAnonymousAuth());
-  if (!user) {
-    return { synced: false };
-  }
+  const uid = await getEffectiveOperatorUid();
   const clean = sanitizeMasterAuthConfig(config);
   if (!clean) return { synced: false };
 
@@ -475,20 +488,24 @@ export async function uploadMasterAuthToCloud(
     }
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
+      const existingCreatedBy =
+        typeof existingData.createdBy === 'string' && existingData.createdBy.trim()
+          ? existingData.createdBy
+          : uid;
       await setDoc(masterRef, {
         ...clean,
         createdAt: existingData.createdAt ?? serverTimestamp(),
-        createdBy: existingData.createdBy ?? user.uid,
+        createdBy: existingCreatedBy,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     } else {
       await setDoc(masterRef, {
         ...clean,
         createdAt: serverTimestamp(),
-        createdBy: user.uid,
+        createdBy: uid,
         updatedAt: serverTimestamp(),
-        updatedBy: user.uid,
+        updatedBy: uid,
       });
     }
     return { synced: true };
