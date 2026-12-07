@@ -53,6 +53,7 @@ import {
   importNightCountBackup,
 } from '../utils/storage';
 import { createMasterAuthConfig, verifyMasterCredentials } from '../utils/masterAuth';
+import { triggerFileDownload } from '../utils/downloads';
 import { SettingsTabId } from './SettingsModal';
 
 type MasterTabId = 'overview' | 'access' | 'users' | 'data' | 'credentials';
@@ -391,14 +392,7 @@ export const MasterControlCenterModal: React.FC<MasterControlCenterModalProps> =
     try {
       const jsonText = exportAllNightCountBackup();
       const blob = new Blob([jsonText], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `night-count-backup-${dayState.date}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      triggerFileDownload(blob, `night-count-backup-${dayState.date}.json`);
       setBackupMessage({ ok: true, text: 'Full backup JSON downloaded successfully.' });
     } catch (err) {
       setBackupMessage({

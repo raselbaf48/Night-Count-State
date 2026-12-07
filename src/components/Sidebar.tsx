@@ -4,6 +4,7 @@ import {
   Shield,
   Building2,
   Settings,
+  Download,
   LogOut,
   LogIn,
   ChevronDown,
@@ -36,6 +37,7 @@ interface SidebarProps {
   onSelectWing: (wing: WingConfig) => void;
   onSelectUnit: (unitName: string, wingId?: string) => void;
   onOpenSettings: () => void;
+  onOpenDownloads?: () => void;
   onOpenMasterControlCenter: () => void;
   onLogout: () => void;
 }
@@ -61,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectWing,
   onSelectUnit,
   onOpenSettings,
+  onOpenDownloads,
   onOpenMasterControlCenter,
   onLogout,
 }) => {
@@ -374,6 +377,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <Shield className="w-4 h-4 shrink-0 text-amber-400" />
             {!compact && <span>Master Control</span>}
+          </button>
+        )}
+
+        {onOpenDownloads && (
+          <button
+            type="button"
+            onClick={() => handleNavClick(onOpenDownloads)}
+            title="Downloads"
+            className={`w-full flex items-center gap-2.5 rounded-xl text-xs font-semibold transition-all duration-200 cursor-pointer border ${
+              compact ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+            } sidebar-box-btn bg-gradient-to-r from-[#0b4430] via-[#083827] to-[#062b1e] hover:from-[#105c41] hover:via-[#0b4430] hover:to-[#083626] border-[#175e45] hover:border-emerald-400/50 text-emerald-50 hover:text-white shadow-sm`}
+          >
+            <Download className="w-4 h-4 shrink-0" />
+            {!compact && <span>Downloads</span>}
           </button>
         )}
 

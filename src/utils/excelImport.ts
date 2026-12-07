@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { Airman, Rank } from '../types/nightCount';
+import { triggerFileDownload } from './downloads';
 
 export interface ParsedExcelAirmanRow {
   rowNumber: number;
@@ -147,7 +148,13 @@ export function downloadSampleAirmenExcel(): void {
   ];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Airmen');
-  XLSX.writeFile(workbook, 'Airmen_Bulk_Upload_Template.xlsx');
+  const buf = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  triggerFileDownload(
+    new Blob([buf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'Airmen_Bulk_Upload_Template.xlsx',
+  );
 }
 
 export function buildAirmenFromParsedRows(

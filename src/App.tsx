@@ -7,6 +7,7 @@ import React, { useState, useEffect } from 'react';
 import { ControlsBar } from './components/ControlsBar';
 import { Sidebar } from './components/Sidebar';
 import { SettingsModal, SettingsTabId } from './components/SettingsModal';
+import { DownloadsModal } from './components/DownloadsModal';
 import { UnitStateView } from './components/UnitStateView';
 import { ConsolidatedWingView } from './components/ConsolidatedWingView';
 import { NominalRollView } from './components/NominalRollView';
@@ -173,6 +174,7 @@ export default function App() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isDownloadsOpen, setIsDownloadsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('theme');
 
   // Master Control Center state
@@ -2693,6 +2695,7 @@ export default function App() {
             guardNominalRollNavigation(() => handleTabChange(unitName, wingId))
           }
           onOpenSettings={() => guardNominalRollNavigation(() => openSettingsModal('theme'))}
+          onOpenDownloads={() => setIsDownloadsOpen(true)}
           onOpenMasterControlCenter={() => setIsMasterControlOpen(true)}
           onLogout={() => guardNominalRollNavigation(handleLogout)}
         />
@@ -3073,6 +3076,11 @@ export default function App() {
           </footer>
         )}
       </div>
+
+      <DownloadsModal
+        isOpen={isDownloadsOpen}
+        onClose={() => setIsDownloadsOpen(false)}
+      />
 
       {/* Settings Modal */}
       <SettingsModal

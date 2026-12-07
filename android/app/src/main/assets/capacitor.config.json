@@ -1,0 +1,13 @@
+{
+  "appId": "baf.nightcount.app",
+  "appName": "Night Count State",
+  "webDir": "dist",
+  "server": {
+    "url": "https://night-count-state.pages.dev",
+    "cleartext": false
+  },
+  "android": {
+    "adjustMarginsForEdgeToEdge": "force",
+    "backgroundColor": "#070d18"
+  }
+}

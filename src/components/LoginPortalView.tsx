@@ -8,6 +8,9 @@ import {
   KeyRound,
   Lock,
   LogIn,
+  Download,
+  Monitor,
+  Smartphone,
   Shield,
   User,
   UserPlus,
@@ -78,6 +81,80 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const [loginPin, setLoginPin] = useState<string>('');
   const [showPinText, setShowPinText] = useState<boolean>(false);
   const [isFocused, setIsFocused] = useState(false);
+  // Smart app-download block (OfficeMate pattern): Android -> APK,
+  // desktop -> Windows installer, iPhone -> Home Screen hint. Hidden
+  // inside the native app / Wails shell / installed PWA / when the
+  // Android app is already installed (getInstalledRelatedApps).
+  const [appInstalled, setAppInstalled] = useState(false);
+  const [downloadHint, setDownloadHint] = useState('');
+  useEffect(() => {
+    const onInstalled = () => setAppInstalled(true);
+    window.addEventListener('nc-app-installed', onInstalled);
+    return () => window.removeEventListener('nc-app-installed', onInstalled);
+  }, []);
+  useEffect(() => {
+    const nav = navigator as unknown as {
+      getInstalledRelatedApps?: () => Promise<Array<{ id?: string }>>;
+    };
+    if (typeof nav.getInstalledRelatedApps !== 'function') return;
+    void nav
+      .getInstalledRelatedApps()
+      .then((apps) => {
+        if (apps?.some((a) => a.id === 'baf.nightcount.app')) {
+          setAppInstalled(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
+  const downloadPlatform = useMemo<'android' | 'ios' | 'desktop'>(() => {
+    if (typeof navigator === 'undefined') return 'desktop';
+    const ua = navigator.userAgent || '';
+    if (/Android/i.test(ua)) return 'android';
+    if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
+    return 'desktop';
+  }, []);
+  const isStandalonePwa =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      (navigator as unknown as Record<string, unknown>).standalone === true);
+  const isWailsShell =
+    typeof window !== 'undefined' &&
+    ('wails' in window ||
+      'go' in window ||
+      !!(window as unknown as { chrome?: { webview?: unknown } }).chrome
+        ?.webview);
+  const [appVersionLabel, setAppVersionLabel] = useState('');
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        NightCountDownloader?: {
+          getVersionName?: () => string;
+          getVersionCode?: () => number;
+        };
+      }
+    ).NightCountDownloader;
+    try {
+      const name = bridge?.getVersionName?.();
+      if (name) {
+        setAppVersionLabel(`App Version ${name}`);
+        return;
+      }
+      const code = bridge?.getVersionCode?.();
+      if (code) {
+        setAppVersionLabel(`App Version ${code}`);
+        return;
+      }
+    } catch {
+      // fall through to the published version
+    }
+    void fetch(`/app-version.json?t=${Date.now()}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info: { versionName?: string } | null) => {
+        if (info?.versionName) setAppVersionLabel(`Version ${info.versionName}`);
+      })
+      .catch(() => {});
+  }, []);
+
   const [isPinFocused, setIsPinFocused] = useState(false);
   const [showRecentMenu, setShowRecentMenu] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1148,6 +1225,62 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
             </button>
           </form>
         )}
+
+        {typeof window !== 'undefined' &&
+        !('Capacitor' in window) &&
+        !isWailsShell &&
+        !isStandalonePwa &&
+        !appInstalled ? (
+          <div className="mt-7 pt-5 border-t border-slate-800/80">
+            {downloadPlatform === 'android' ? (
+              <a
+                href="/NightCount.apk"
+                download
+                className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors"
+              >
+                <Smartphone className="w-4 h-4" />
+                <span>Download Android App</span>
+                <Download className="w-4 h-4" />
+              </a>
+            ) : downloadPlatform === 'ios' ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setDownloadHint(
+                    'In Safari, tap the Share button, then "Add to Home Screen" — Night Count State will appear on your phone like an app.',
+                  )
+                }
+                className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Smartphone className="w-4 h-4" />
+                <span>Get the iPhone App</span>
+                <Download className="w-4 h-4" />
+              </button>
+            ) : (
+              <a
+                href="/NightCount-Setup.exe"
+                download
+                className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors"
+              >
+                <Monitor className="w-4 h-4" />
+                <span>Download PC App</span>
+                <Download className="w-4 h-4" />
+              </a>
+            )}
+            <p className="mt-2 text-center text-[11px] text-slate-500">
+              {downloadHint ||
+                (downloadPlatform === 'desktop'
+                  ? 'Get the Night Count State program for this computer — it installs with a desktop shortcut.'
+                  : 'Get Night Count State on your phone — same account, your own data.')}
+            </p>
+          </div>
+        ) : null}
+
+        {appVersionLabel ? (
+          <p className="mt-5 text-center text-[11px] tracking-widest text-slate-500 uppercase">
+            {appVersionLabel}
+          </p>
+        ) : null}
       </div>
     </div>
   );

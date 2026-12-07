@@ -10,7 +10,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         injectRegister: false,
         includeAssets: [
           'favicon.png',
@@ -29,6 +29,14 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
+          related_applications: [
+            {
+              platform: 'play',
+              id: 'baf.nightcount.app',
+              url: 'https://play.google.com/store/apps/details?id=baf.nightcount.app',
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -55,7 +63,7 @@ export default defineConfig(() => {
           globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
-          skipWaiting: true,
+          skipWaiting: false,
           clientsClaim: true,
           navigateFallbackDenylist: [/^\/api/],
         },

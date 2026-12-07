@@ -19,6 +19,7 @@ import {
   convertMillimetersToTwip,
 } from 'docx';
 import { Airman, DayState, DisposalRecord, PreparedByInfo } from '../types/nightCount';
+import { triggerFileDownload } from './downloads';
 
 const FONT_FAMILY = 'Arial';
 
@@ -778,12 +779,5 @@ export async function exportReportToDocx(params: ExportDocxParams): Promise<void
   });
 
   const blob = await Packer.toBlob(doc);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${filePrefix}_${dayState.date}.docx`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerFileDownload(blob, `${filePrefix}_${dayState.date}.docx`);
 }

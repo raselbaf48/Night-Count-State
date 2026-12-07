@@ -1,4 +1,5 @@
 import { ExportDocxParams, ExportWingRow } from './exportDocx';
+import { triggerFileDownload } from './downloads';
 
 const FONT_FAMILY = 'Arial, "Helvetica Neue", Helvetica, sans-serif';
 
@@ -646,14 +647,7 @@ export async function exportReportToJpg(params: ExportDocxParams): Promise<Expor
 
   const jpgBlob = await canvasToBlob(canvas, 'image/jpeg', 0.96);
   const filename = `${filePrefix}_${dayState.date}.jpg`;
-  const url = URL.createObjectURL(jpgBlob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerFileDownload(jpgBlob, filename);
 
   const copied = await clipboardCopyPromise;
   return { copied, filename };
