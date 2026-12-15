@@ -32,6 +32,7 @@ import {
   getAllConfiguredUnits,
 } from '../utils/storage';
 import { createMasterAuthConfig, verifyMasterCredentials } from '../utils/masterAuth';
+import { getNativeDownloader } from '../utils/downloads';
 
 export interface SignUpPayload {
   unit: string;
@@ -81,10 +82,12 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const [loginPin, setLoginPin] = useState<string>('');
   const [showPinText, setShowPinText] = useState<boolean>(false);
   const [isFocused, setIsFocused] = useState(false);
-  // Smart app-download block (OfficeMate pattern): Android -> APK,
-  // desktop -> Windows installer, iPhone -> Home Screen hint. Hidden
-  // inside the native app / Wails shell / installed PWA / when the
-  // Android app is already installed (getInstalledRelatedApps).
+  // Smart app-install block (OfficeMate pattern): Android -> APK,
+  // desktop -> Windows installer, iPhone -> Home Screen hint. Shown in
+  // browser tab and installed PWA alike; hidden only inside the native
+  // Android app, the Wails PC shell, or when the Android app is already
+  // installed on the device (getInstalledRelatedApps) — user rule
+  // 2026-12-15.
   const [appInstalled, setAppInstalled] = useState(false);
   const [downloadHint, setDownloadHint] = useState('');
   useEffect(() => {
@@ -113,10 +116,21 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
     return 'desktop';
   }, []);
-  const isStandalonePwa =
+  // NOTE: never test `'Capacitor' in window` — if the web bundle ever
+  // imports @capacitor/core it sets window.Capacitor on the plain web
+  // too and would hide the button everywhere (hit CAFE-UAV 2026-12-15).
+  // Only the native bridge / a true native platform counts.
+  const capacitorGlobal =
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          Capacitor?: { isNativePlatform?: () => boolean; isNative?: boolean };
+        }).Capacitor
+      : undefined;
+  const isNativeApp =
     typeof window !== 'undefined' &&
-    (window.matchMedia?.('(display-mode: standalone)').matches ||
-      (navigator as unknown as Record<string, unknown>).standalone === true);
+    (!!getNativeDownloader() ||
+      capacitorGlobal?.isNativePlatform?.() === true ||
+      capacitorGlobal?.isNative === true);
   const isWailsShell =
     typeof window !== 'undefined' &&
     ('wails' in window ||
@@ -1227,9 +1241,8 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
         )}
 
         {typeof window !== 'undefined' &&
-        !('Capacitor' in window) &&
+        !isNativeApp &&
         !isWailsShell &&
-        !isStandalonePwa &&
         !appInstalled ? (
           <div className="mt-7 pt-5 border-t border-slate-800/80">
             {downloadPlatform === 'android' ? (
@@ -1239,7 +1252,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors"
               >
                 <Smartphone className="w-4 h-4" />
-                <span>Download Android App</span>
+                <span>Install Android App</span>
                 <Download className="w-4 h-4" />
               </a>
             ) : downloadPlatform === 'ios' ? (
@@ -1253,7 +1266,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Smartphone className="w-4 h-4" />
-                <span>Get the iPhone App</span>
+                <span>Install iPhone App</span>
                 <Download className="w-4 h-4" />
               </button>
             ) : (
@@ -1263,15 +1276,15 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors"
               >
                 <Monitor className="w-4 h-4" />
-                <span>Download PC App</span>
+                <span>Install PC App</span>
                 <Download className="w-4 h-4" />
               </a>
             )}
             <p className="mt-2 text-center text-[11px] text-slate-500">
               {downloadHint ||
                 (downloadPlatform === 'desktop'
-                  ? 'Get the Night Count State program for this computer — it installs with a desktop shortcut.'
-                  : 'Get Night Count State on your phone — same account, your own data.')}
+                  ? 'Tap Install — the setup will download; open it to install Night Count State with a desktop shortcut. Same account.'
+                  : 'Tap Install — the app will download; when it finishes, tap the download notification to install. Same account.')}
             </p>
           </div>
         ) : null}
