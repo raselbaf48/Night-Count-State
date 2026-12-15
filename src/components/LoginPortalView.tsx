@@ -94,7 +94,10 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const [appInstalled, setAppInstalled] = useState(false);
   const [installClicked, setInstallClicked] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('nightcount_app_install_clicked_v1') === '1';
+      return (
+        localStorage.getItem('nightcount_app_install_clicked_v1') === '1' ||
+        document.cookie.includes('nightcount_app_install_clicked_v1=1')
+      );
     } catch {
       return false;
     }
@@ -102,6 +105,8 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const rememberInstallClick = () => {
     try {
       localStorage.setItem('nightcount_app_install_clicked_v1', '1');
+      document.cookie =
+        'nightcount_app_install_clicked_v1=1; max-age=31536000; path=/; SameSite=Lax';
     } catch {
       // storage unavailable — button simply stays visible
     }
@@ -1307,6 +1312,13 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                   ? 'Tap Install — the setup will download; open it to install Night Count State with a desktop shortcut. Same account.'
                   : 'Tap Install — the app will download; when it finishes, tap the download notification to install. Same account.')}
             </p>
+            <button
+              type="button"
+              onClick={rememberInstallClick}
+              className="mt-1 w-full text-center text-[11px] text-slate-500 underline underline-offset-2 cursor-pointer"
+            >
+              Already installed the app? Tap to hide this option
+            </button>
           </div>
         ) : null}
 
