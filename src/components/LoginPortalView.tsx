@@ -87,8 +87,26 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   // browser tab and installed PWA alike; hidden only inside the native
   // Android app, the Wails PC shell, or when the Android app is already
   // installed on the device (getInstalledRelatedApps) — user rule
-  // 2026-12-15.
+  // 2026-12-15. Detection is Chrome-only and an already-installed PWA
+  // can cache the old manifest, so it can silently fail (user's phone,
+  // 2026-12-15). Fallback: once the user taps Install here, remember it
+  // in localStorage and hide the button from then on in this browser/PWA.
   const [appInstalled, setAppInstalled] = useState(false);
+  const [installClicked, setInstallClicked] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nightcount_app_install_clicked_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const rememberInstallClick = () => {
+    try {
+      localStorage.setItem('nightcount_app_install_clicked_v1', '1');
+    } catch {
+      // storage unavailable — button simply stays visible
+    }
+    setInstallClicked(true);
+  };
   const [downloadHint, setDownloadHint] = useState('');
   useEffect(() => {
     const onInstalled = () => setAppInstalled(true);
@@ -1243,12 +1261,14 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
         {typeof window !== 'undefined' &&
         !isNativeApp &&
         !isWailsShell &&
-        !appInstalled ? (
+        !appInstalled &&
+        !installClicked ? (
           <div className="mt-7 pt-5 border-t border-slate-800/80">
             {downloadPlatform === 'android' ? (
               <a
                 href="/NightCount.apk"
                 download
+                onClick={rememberInstallClick}
                 className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors"
               >
                 <Smartphone className="w-4 h-4" />
@@ -1273,6 +1293,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
               <a
                 href="/NightCount-Setup.exe"
                 download
+                onClick={rememberInstallClick}
                 className="w-full py-3 px-4 rounded-xl bg-[#0B1424] border border-emerald-500/35 hover:bg-emerald-500/10 text-emerald-300 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 transition-colors"
               >
                 <Monitor className="w-4 h-4" />
