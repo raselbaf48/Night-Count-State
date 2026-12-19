@@ -1,0 +1,39 @@
+{
+  "id": "/",
+  "short_name": "BAF Sudharam",
+  "name": "BAF STN Sudharam",
+  "description": "BAF Station Sudharam \u2014 Dashboard, Parade State, PT State, Nt Count State, Nominal Roll and Duty Roster.",
+  "icons": [
+    {
+      "src": "/pwa-192x192-trans.png?v=26",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512-trans.png?v=26",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-192x192-full.png?v=26",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/pwa-512x512-full.png?v=26",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
+    }
+  ],
+  "start_url": "/",
+  "scope": "/",
+  "background_color": "#020617",
+  "display": "standalone",
+  "theme_color": "#020617",
+  "orientation": "any",
+  "prefer_related_applications": false
+}
